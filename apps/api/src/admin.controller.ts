@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Res } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import {
-  aiSpentTodayPaise, boss, currentProfile, currentRules, deactivateUser, DomainError, getSettings, JOBS, previewRules, saveRules, sendDigest, setSetting,
+  accuracyReport, aiSpentTodayPaise, boss, currentProfile, currentRules, deactivateUser, DomainError, feedbackReview, getSettings, JOBS, previewRules, resultsReport, saveRules,
+  sendDigest, sendWeeklyFeedbackReview, setSetting, skipReasonsReport, sourcesReport,
   type Settings,
 } from '@tf/core';
 import { audit, db, one, q, tx } from '@tf/db';
@@ -264,6 +265,28 @@ export class AdminController {
   async retry(@Param('name') name: string, @Param('id', ParseUUIDPipe) id: string) {
     await (await boss()).retry(name, id);
     return { ok: true };
+  }
+
+  // ---------- reports (PRD §14 phase 3) and the weekly feedback review (PRD §7) ----------
+
+  @Get('reports')
+  @MinRole('reviewer')
+  async reports(@Query('days') daysRaw?: string) {
+    const days = Math.min(365, Math.max(7, Number(daysRaw) || 30));
+    const [feedback, sources, skips, results, accuracy] = await Promise.all([
+      feedbackReview(daysRaw ? days : 7), // the review is weekly unless a period is chosen
+      sourcesReport(days),
+      skipReasonsReport(days),
+      resultsReport(days),
+      accuracyReport(8),
+    ]);
+    return { days, feedback, sources, skips, results, accuracy };
+  }
+
+  @Post('reports/feedback-review/send')
+  async sendFeedbackReview() {
+    const r = await sendWeeklyFeedbackReview();
+    return { ok: true, causes: r.causes.length };
   }
 
   @Post('digest/send')

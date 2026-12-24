@@ -6,7 +6,7 @@ import { env } from '@tf/config';
 import { closeDb } from '@tf/db';
 import {
   alertDeadline, assessTender, boss, checkMessage, classifyTender, cleanup, downloadDocuments, handleInbound, JOBS, queueKeywordBatches,
-  readDocument, recheckFollowed, recoverInterruptedJobs, runSourceCheck, sendDigest, sendMessage, stopBoss, tick, type CheckType,
+  readDocument, recheckFollowed, recoverInterruptedJobs, runSourceCheck, sendDigest, sendMessage, sendWeeklyFeedbackReview, stopBoss, tick, type CheckType,
 } from '@tf/core';
 
 /** Cron entries. Each gets its own queue so pg-boss keeps one schedule per name. Times are IST. */
@@ -19,6 +19,7 @@ const CRONS = (demo: boolean) => [
   { name: 'cron.digest.evening', cron: '0 17 * * *', run: () => sendDigest('evening') },
   { name: 'cron.recheck', cron: '*/10 * * * *', run: () => recheckFollowed() },
   { name: 'cron.cleanup', cron: '30 3 * * *', run: () => cleanup() },
+  { name: 'cron.feedback-review', cron: '0 9 * * 1', run: () => sendWeeklyFeedbackReview() }, // Mondays (PRD §7)
 ];
 
 async function enqueueCheck(checkType: CheckType, priority: number) {

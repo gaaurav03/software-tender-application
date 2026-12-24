@@ -125,3 +125,21 @@ describe('PRD drill: AI spending cap reached', () => {
     expect(await aiSpentTodayPaise()).toBe(spent);
   });
 });
+
+describe('EC-12 Hindi title translation inside the title checks', () => {
+  // Regression: the translation's cost log was written on another connection while the title checks
+  // held the tender row, and its foreign key waited on that lock forever.
+  it('translates and logs without waiting on its own lock', { timeout: 15_000 }, async () => {
+    const neha = (await one<Actor>(db(), `select * from users where email = 'neha@northwind.example'`))!;
+    const id = uniq();
+    const t = await addManualTender(
+      neha,
+      { title: `वेब पोर्टल का विकास एवं रखरखाव ${id}`, buyer: `Hindi Buyer ${id}`, tenderNumber: `HINDI/${id}`, closingAt: new Date(Date.now() + 20 * 86_400_000), closingTimeStated: true, valueText: '40 lakh', sourceLabel: 'Integration test' },
+      [],
+    );
+    const row = await one<{ title_en: string | null }>(db(), 'select title_en from tenders where id = $1', [t.id]);
+    expect(row?.title_en).toMatch(/web portal/i);
+    const logged = await one<{ n: number }>(db(), `select count(*)::int n from ai_calls where tender_id = $1 and kind = 'translate'`, [t.id]);
+    expect(logged!.n).toBe(1);
+  });
+});

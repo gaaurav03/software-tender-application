@@ -1,5 +1,5 @@
 /** @type {import('next').NextConfig} */
-const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4000';
+const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4300';
 
 const nextConfig = {
   reactStrictMode: true,

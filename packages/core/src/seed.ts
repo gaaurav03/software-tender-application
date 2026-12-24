@@ -4,7 +4,7 @@ import { crore, lakh, type CompanyProfileData } from '@tf/domain';
 import { boss, stopBoss } from './infra';
 import { runSourceCheck } from './ingest';
 import { assessTender, classifyTender, downloadDocuments, readDocument } from './pipeline';
-import { assignTender, changeTeamStatus } from './workflow';
+import { assignTender, changeTeamStatus, recordFeedback } from './workflow';
 
 /**
  * Development seed. The company is fictional. The GeM source is pointed at the fake GeM server;
@@ -134,6 +134,25 @@ async function playStory() {
     await step('chatbot preparing', () => changeTeamStatus(vikram, { tenderId: chatbot, to: 'preparing', channel: 'dashboard' }));
     await c.query(`update checklist_items set state = 'done', updated_at = now() where tender_id = $1`, [chatbot]);
     await step('chatbot ready', () => changeTeamStatus(vikram, { tenderId: chatbot, to: 'ready_for_approval', channel: 'dashboard' }));
+  }
+  // Relevant / Not relevant answers, as people give them on alerts and tender pages. They feed the
+  // weekly feedback review (PRD §7): two false alerts and one relevant tender rejected on its title.
+  const feedback: [string, typeof vikram, boolean, string | null][] = [
+    ['GEM/2026/B/7709876', vikram, false, 'Mostly CCTV, cameras and network equipment; the software part is small'],
+    ['GEM/2026/B/7726650', neha, false, 'Mostly digitising paper land records; very little software work'],
+    ['GEM/2026/B/7738210', asha, true, 'Scope includes building the campaign web portal and mobile app'],
+    ['GEM/2026/B/7741207', vikram, true, null],
+    ['GEM/2026/B/7743115', neha, true, null],
+    ['GEM/2026/B/7719904', vikram, true, null],
+    ['GEM/2026/B/7735518', asha, true, null],
+    ['GEM/2026/B/7744870', vikram, true, null],
+    ['GEM/2026/B/7712093', vikram, true, 'Good fit, skipped only for location'],
+    ['GEM/2026/B/7740009', vikram, false, 'Scanning of paper files'],
+    ['GEM/2026/B/7742655', neha, false, null],
+  ];
+  for (const [number, who, relevant, reason] of feedback) {
+    const id = await byNumber(number);
+    if (id) await step(`feedback ${number}`, () => recordFeedback(who, id, relevant, reason, null));
   }
   console.log('Demo story applied.');
 }

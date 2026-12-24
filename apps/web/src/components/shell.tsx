@@ -24,6 +24,7 @@ export function Shell({ children }: { children: ReactNode }) {
     { href: '/add', label: 'Add tender', icon: 'plus' },
     { href: '/whatsapp', label: 'WhatsApp', icon: 'chat' },
     { href: '/sources', label: 'Sources', icon: 'pulse', badge: me.data?.badges.failingSources, tone: 'bad' },
+    { href: '/reports', label: 'Reports', icon: 'chart', reviewer: true },
     { href: '/settings', label: 'Settings', icon: 'settings', admin: true },
   ];
   const visible = nav.filter((n) => (!n.admin || role === 'admin') && (!n.reviewer || role !== 'member'));

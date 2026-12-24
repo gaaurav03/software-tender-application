@@ -8,7 +8,7 @@ const flag = (dflt: boolean) => z.enum(['true', 'false', '1', '0']).optional().t
 const Env = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().default('postgres://tender:tender@localhost:5433/tender_finder'),
-  API_PORT: z.coerce.number().default(4000),
+  API_PORT: z.coerce.number().default(4300),
   WEB_URL: z.string().default('http://localhost:3000'),
   SESSION_SECRET: z.string().min(16).default('dev-only-session-secret-change-me'),
   STORAGE_DIR: z.string().default('./var/storage'),

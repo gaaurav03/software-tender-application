@@ -7,7 +7,7 @@
  *
  *   node scripts/journey.mjs
  */
-const API = process.env.API_URL ?? 'http://localhost:4000';
+const API = process.env.API_URL ?? 'http://localhost:4300';
 let passed = 0;
 
 function ok(cond, label, extra) {

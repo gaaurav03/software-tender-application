@@ -23,7 +23,7 @@ npm install
 npm run db:up             # PostgreSQL 16 in Docker, on port 5433
 npm run build             # compile the TypeScript workspace packages
 npm run db:migrate
-npm run dev               # fake GeM :4100, API :4000, worker, dashboard :3000
+npm run dev               # fake GeM :4100, API :4300, worker, dashboard :3000
 ```
 
 In a second terminal, once `npm run dev` is up:

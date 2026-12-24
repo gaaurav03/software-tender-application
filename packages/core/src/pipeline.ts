@@ -39,7 +39,7 @@ export async function applyTitleChecks(c: Queryable, t: TenderRow, rules: RulesC
   // EC-12: keep the original, store an English rendering beside it, and match on both.
   let titleEn = t.title_en;
   if (!titleEn && hasIndicScript(t.title)) {
-    const tr = await callAiWithBudget('translate', { tenderId: t.id, documentId: null }, t.title, (reader) => reader.translate(t.title));
+    const tr = await callAiWithBudget(c, 'translate', { tenderId: t.id, documentId: null }, t.title, (reader) => reader.translate(t.title));
     if (tr) {
       titleEn = tr.text;
       await c.query('update tenders set title_en = $2 where id = $1', [t.id, titleEn]);
@@ -242,12 +242,14 @@ async function readDocumentLocked(documentId: string) {
  * cost log (PRD §8, §12). At the cap, or when the provider fails, reading continues on the rule-based reader.
  */
 async function callAiWithBudget<T>(
+  // The caller's connection: a caller inside a transaction that holds the tender row must log on that
+  // same transaction, or the log row's foreign key waits for the caller's own lock forever.
+  c: Queryable,
   kind: 'free_form' | 'translate',
   ids: { tenderId: string; documentId: string | null },
   input: unknown,
   call: (reader: AiReader) => Promise<AiResult<T>>,
 ): Promise<T | null> {
-  const c = db();
   const s = await getSettings(c);
   const ai = svc().ai;
   const spent = await aiSpentTodayPaise(c);
@@ -270,7 +272,7 @@ async function callAiWithBudget<T>(
 }
 
 const readFreeFormWithBudget = (tenderId: string, documentId: string, sections: { heading: string; page: number; text: string }[], rules: RulesConfig) =>
-  callAiWithBudget('free_form', { tenderId, documentId }, sections, (reader) => reader.readFreeForm({ sections }, rules));
+  callAiWithBudget(db(), 'free_form', { tenderId, documentId }, sections, (reader) => reader.readFreeForm({ sections }, rules));
 
 interface CurrentFact { id: string; field: string; value: unknown; method: string; source_rank: number; display: string; certainty: string; }
 
