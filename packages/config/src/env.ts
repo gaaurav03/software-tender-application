@@ -18,6 +18,8 @@ const Env = z.object({
   CONTACT_EMAIL: z.string().default('tenders-bot@example.com'),
   /** Set true only after a policy review allows automated reading of a private-network host (the fake GeM server). */
   ALLOW_PRIVATE_HOSTS: flag(true),
+  /** OCR for scanned pages and images (Tesseract, English and Hindi, local). */
+  OCR_ENABLED: flag(true),
   WHATSAPP_MODE: z.enum(['simulator', 'cloud']).default('simulator'),
   WHATSAPP_TOKEN: z.string().optional(),
   WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),

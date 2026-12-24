@@ -77,7 +77,11 @@ export interface TenderDetail {
     reasons: string[]; unknowns: string[]; classification: { why?: string; judgement?: { reason: string; method: string; confidence: number }; preliminary?: boolean; alertReason?: string };
   };
   facts: Fact[];
-  documents: { id: string; kind: string; file_name: string; url: string | null; size_bytes: number | null; pages: number | null; mime: string | null; read_status: string; error: string | null; created_at: string; read_at: string | null }[];
+  documents: {
+    id: string; kind: string; file_name: string; url: string | null; size_bytes: number | null; pages: number | null; mime: string | null; format: string | null;
+    notes: string[]; parent_document_id: string | null; read_status: string; error: string | null; created_at: string; read_at: string | null;
+    ocr_pages: number; ocr_confidence: number | null;
+  }[];
   checklist: ChecklistItem[];
   comments: { id: number; body: string; created_at: string; user_name: string; user_id: string }[];
   versions: { version: number; changes: { field: string; old: unknown; new: unknown }[]; seen_at: string; reason: string; actor_name: string | null }[];

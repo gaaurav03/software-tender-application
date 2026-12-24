@@ -100,7 +100,7 @@ export interface Settings {
   ai: { dailyCapPaise: number; warnPercent: number; pricePaisePerMTok: { input: number; output: number }; paused: boolean };
   whatsapp: { simulateOutage: boolean; fallbackAfterMinutes: number; deliveryTimeoutMinutes: number };
   schedules: { fastMinutes: number; keywordMinutes: number; followedMinutes: number; followedFinalMinutes: number };
-  health: { maxRejectedPercent: number; maxTotalChangePercent: number; noNewTenderMinutes: number; maxPagesPerRun: number; consecutiveFailuresToPause: number; maxClockDriftSeconds: number };
+  health: { maxRejectedPercent: number; maxTotalChangePercent: number; noNewTenderMinutes: number; maxPagesPerRun: number; consecutiveFailuresToPause: number; maxClockDriftSeconds: number; catchupAfterMinutes: number };
   alerts: { alertWaitMinutes: number; manualReminderHours: number; helpEveryHours: number; reviewQueueAlertHours: number; catchupInstantDays: number };
 }
 
@@ -108,7 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ai: { dailyCapPaise: 50_000, warnPercent: 80, pricePaisePerMTok: { input: 25_000, output: 125_000 }, paused: false },
   whatsapp: { simulateOutage: false, fallbackAfterMinutes: 10, deliveryTimeoutMinutes: 15 },
   schedules: { fastMinutes: 5, keywordMinutes: 30, followedMinutes: 30, followedFinalMinutes: 10 },
-  health: { maxRejectedPercent: 5, maxTotalChangePercent: 40, noNewTenderMinutes: 60, maxPagesPerRun: 40, consecutiveFailuresToPause: 5, maxClockDriftSeconds: 120 },
+  health: { maxRejectedPercent: 5, maxTotalChangePercent: 40, noNewTenderMinutes: 60, maxPagesPerRun: 40, consecutiveFailuresToPause: 5, maxClockDriftSeconds: 120, catchupAfterMinutes: 60 },
   alerts: { alertWaitMinutes: 5, manualReminderHours: 2, helpEveryHours: 24, reviewQueueAlertHours: 4, catchupInstantDays: 5 },
 };
 
@@ -207,6 +207,14 @@ export function svc(): Services {
     };
   }
   return services;
+}
+
+/** Tests and drills only: swap a provider (for example a fake AI that fails) and get a function that puts it back. */
+export function overrideServices(patch: Partial<Services>): () => void {
+  const cur = svc();
+  const prev = { ...cur };
+  Object.assign(cur, patch);
+  return () => void Object.assign(cur, prev);
 }
 
 export const tenderUrl = (id: string) => `${svc().webUrl}/tenders/${id}`;

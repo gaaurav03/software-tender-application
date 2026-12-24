@@ -7,6 +7,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { makeDocx, makeScannedPdf, makeXlsx, makeZip } from './attachments';
 import { BIDS, type BidDef } from './bids';
 
 const PORT = Number(process.env.FAKE_GEM_PORT ?? 4100);
@@ -254,11 +255,24 @@ async function bidPdf(b: LiveBid): Promise<Uint8Array> {
   for (const p of b.scope) w.para(p);
   if (b.atc?.length) {
     w.heading('Buyer Added Bid Specific Terms and Conditions');
-    b.atc.forEach((t, i) => w.para(`${i + 1}. ${t}`));
+    b.atc.forEach((t, i) => w.para(`${i + 1}. ${t.replace('{{attachment}}', attachmentUrl(b))}`));
   }
   w.heading('Disclaimer');
   w.para('The bidder shall submit a declaration that it has not been blacklisted by any Central or State Government department or PSU.');
   return doc.save({ useObjectStreams: false });
+}
+
+function attachmentUrl(b: BidDef): string {
+  return b.attachment ? `http://localhost:${PORT}/resources/upload/${b.id}/${b.attachment.file}` : '';
+}
+
+/** EC-27: the ZIP a buyer attaches, holding the real scope (Word) and the BOQ (Excel). */
+function attachmentZip(b: BidDef): Uint8Array {
+  const a = b.attachment!;
+  return makeZip({
+    'Scope of Work.docx': makeDocx(a.scope),
+    'BOQ.xlsx': makeXlsx([{ name: 'BOQ', rows: a.boq }]),
+  });
 }
 
 async function corrigendumPdf(b: LiveBid, n: number): Promise<Uint8Array> {
@@ -374,7 +388,13 @@ const server = createServer(async (req, res) => {
     if ((m = path.match(/^\/showbidDocument\/(\d+)$/)) || (m = path.match(/^\/showradocumentPdf\/(\d+)$/))) {
       const b = byNumberOrId(m[1]);
       if (!b) return send(res, 404, 'Not Found', 'text/plain');
-      return send(res, 200, await bidPdf(b), 'application/pdf');
+      const pdf = await bidPdf(b);
+      return send(res, 200, b.scanned ? await makeScannedPdf(pdf, 90) : pdf, 'application/pdf');
+    }
+    if ((m = path.match(/^\/resources\/upload\/(\d+)\/([\w.-]+)$/))) {
+      const b = byNumberOrId(m[1]);
+      if (!b?.attachment || b.attachment.file !== m[2]) return send(res, 404, 'Not Found', 'text/plain');
+      return send(res, 200, attachmentZip(b), 'application/zip');
     }
     if ((m = path.match(/^\/showCorrigendum\/(\d+)\/(\d+)$/))) {
       const b = byNumberOrId(m[1]);

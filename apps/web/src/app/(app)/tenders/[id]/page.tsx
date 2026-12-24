@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { use, useState } from 'react';
 import { formatIST, WORK_TYPE_LABEL } from '@tf/domain';
 import { Icon } from '@/components/icons';
@@ -14,12 +15,22 @@ import { EvidenceViewer, type EvidenceTarget } from './evidence';
 import { MergedBanner, SameTenderCard } from './joins';
 import { ActivityPanel, ChecklistPanel, DocumentsPanel, EligibilityTable, FactsPanel, ScoreBreakdown } from './sections';
 
-type Tab = 'overview' | 'facts' | 'documents' | 'checklist' | 'activity';
+const TABS = ['overview', 'facts', 'documents', 'checklist', 'activity'] as const;
+type Tab = (typeof TABS)[number];
 
 export default function TenderPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const d = useApi<TenderDetail>(`/tenders/${id}`, { refreshMs: 20_000 });
-  const [tab, setTab] = useState<Tab>('overview');
+  // The open tab lives in the address, so a link can point straight at a tender's documents or facts.
+  const search = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const tab: Tab = (TABS as readonly string[]).includes(search.get('tab') ?? '') ? (search.get('tab') as Tab) : 'overview';
+  const setTab = (t: Tab) => {
+    const p = new URLSearchParams(search.toString());
+    if (t === 'overview') p.delete('tab'); else p.set('tab', t);
+    router.replace(`${pathname}${p.size ? `?${p}` : ''}`, { scroll: false });
+  };
   const [evidence, setEvidence] = useState<EvidenceTarget | null>(null);
 
   if (d.error && !d.data) {

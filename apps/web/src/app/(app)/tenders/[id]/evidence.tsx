@@ -8,7 +8,7 @@ import { api, useApi } from '@/lib/api';
 
 export interface EvidenceTarget { documentId: string; page: number; quote: string | null; label: string; fileName: string | null; }
 
-interface PageText { page: number; pages: number | null; fileName: string; text: string; method: string; }
+interface PageText { page: number; pages: number | null; fileName: string; format: string | null; text: string; method: string; label: string | null; confidence: number | null; }
 
 /** Clicking a fact opens the document at that page with the quoted sentence highlighted. */
 export function EvidenceViewer({ target, onClose }: { target: EvidenceTarget | null; onClose: () => void }) {
@@ -38,14 +38,14 @@ export function EvidenceViewer({ target, onClose }: { target: EvidenceTarget | n
       onClose={onClose}
       size="lg"
       title={target?.label ?? ''}
-      description={target ? <span className="inline-flex flex-wrap items-center gap-2">{data.data?.fileName ?? target.fileName} <Badge>Page {page}{data.data?.pages ? ` of ${data.data.pages}` : ''}</Badge>{data.data?.method === 'ocr' && <Badge tone="warn">Read by OCR</Badge>}</span> : undefined}
+      description={target ? <span className="inline-flex flex-wrap items-center gap-2">{data.data?.fileName ?? target.fileName} <Badge>Page {page}{data.data?.pages ? ` of ${data.data.pages}` : ''}</Badge>{data.data?.label && <Badge>{data.data.label}</Badge>}{data.data?.method === 'ocr' && <Badge tone="warn">Read by OCR{data.data.confidence !== null ? ` · ${Math.round(data.data.confidence * 100)}%` : ''}</Badge>}</span> : undefined}
       footer={
         <>
           <div className="mr-auto flex gap-1">
             <Button size="sm" icon="chevronLeft" disabled={page <= 1} onClick={() => setPage((p) => p - 1)} aria-label="Previous page" />
             <Button size="sm" icon="chevronRight" disabled={!!data.data?.pages && page >= data.data.pages} onClick={() => setPage((p) => p + 1)} aria-label="Next page" />
           </div>
-          <Button icon="external" onClick={openPdf} loading={opening}>Open PDF at this page</Button>
+          <Button icon="external" onClick={openPdf} loading={opening}>{!data.data?.format || data.data.format === 'pdf' ? 'Open PDF at this page' : 'Download the original file'}</Button>
           <Button variant="primary" onClick={onClose}>Done</Button>
         </>
       }
@@ -63,7 +63,10 @@ export function EvidenceViewer({ target, onClose }: { target: EvidenceTarget | n
           {page === target?.page ? <Highlighted text={data.data.text} quote={target.quote} /> : data.data.text}
         </div>
       )}
-      <p className="mt-3 text-[12px] text-muted">Extracted text of the page. Portal pages are never shown raw; open the PDF for the original layout.</p>
+      <p className="mt-3 text-[12px] text-muted">
+        {data.data?.method === 'ocr' ? 'Text read from a scan by OCR. Key amounts and dates read this way are marked “Needs checking”. ' : 'Extracted text of the page. '}
+        Portal pages are never shown raw; open the original for its layout.
+      </p>
     </Dialog>
   );
 }

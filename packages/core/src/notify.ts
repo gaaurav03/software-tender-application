@@ -1,4 +1,4 @@
-import { db, one, q, type Queryable } from '@tf/db';
+import { db, one, q, tx, type Queryable } from '@tf/db';
 import { deliveryTime, makeSendKey } from '@tf/domain';
 import { ProviderDownError, UncertainSendError, type Button } from '@tf/messaging';
 import { enqueue, getSettings, JOBS, svc } from './infra';
@@ -167,12 +167,19 @@ export async function checkMessage(messageId: string, stage: 'fallback' | 'deliv
     return;
   }
   if (!needsEmail || m.state === 'held') return;
-  const key = `${m.send_key.replace(/^whatsapp/, 'email')}|fallback`;
-  const row = await one<{ id: string }>(
-    c,
-    `insert into messages (recipient_id, tender_id, type, channel, send_key, body, state, fallback_of)
-     values ($1,$2,$3,'email',$4,$5,'queued',$6) on conflict (send_key) do nothing returning id`,
-    [m.recipient_id, m.tender_id, m.type, key, JSON.stringify(m.body), m.id],
-  );
-  if (row) await enqueue(null, JOBS.messageSend, { messageId: row.id });
+  await tx(async (t) => {
+    // Once the email goes out, a WhatsApp copy that has not left yet must not follow it later
+    // ("no duplicates follow", PRD §13). An uncertain one may already be on the phone, so it is left alone.
+    await t.query(`update messages set state = 'cancelled', error = 'Replaced by email fallback' where id = $1 and state in ('queued','failed')`, [m.id]);
+    // Closing reminders already go by email as well: that email is the fallback, so none is added.
+    const twin = await one(t, `select 1 from messages where send_key = $1`, [m.send_key.replace(/^whatsapp/, 'email')]);
+    if (twin) return;
+    const row = await one<{ id: string }>(
+      t,
+      `insert into messages (recipient_id, tender_id, type, channel, send_key, body, state, fallback_of)
+       values ($1,$2,$3,'email',$4,$5,'queued',$6) on conflict (send_key) do nothing returning id`,
+      [m.recipient_id, m.tender_id, m.type, `${m.send_key.replace(/^whatsapp/, 'email')}|fallback`, JSON.stringify(m.body), m.id],
+    );
+    if (row) await enqueue(t, JOBS.messageSend, { messageId: row.id }, { singletonKey: `send:${row.id}` });
+  });
 }

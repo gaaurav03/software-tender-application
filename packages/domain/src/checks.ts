@@ -58,3 +58,16 @@ export function verifyEvidence(pageText: string, quote: string, valueText: strin
   const v = normalizeForEvidence(valueText);
   return v.length === 0 || q.includes(v) || q.replace(/[,\s]/g, '').includes(v.replace(/[,\s]/g, ''));
 }
+
+/**
+ * JSON with object keys sorted. PostgreSQL's jsonb stores keys in its own order, so a value read back
+ * never string-matches the same value freshly built in code; comparing canonical forms avoids marking
+ * an unchanged fact as changed or in conflict every time a document is read again.
+ */
+export function canonicalJson(v: unknown): string {
+  return JSON.stringify(v, (_k, x: unknown) =>
+    x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x,
+  );
+}
+
+export const sameValue = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);

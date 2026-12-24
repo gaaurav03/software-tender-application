@@ -312,8 +312,10 @@ export class TendersController {
     const d = await one<{ storage_key: string; file_name: string; mime: string | null }>(db(), 'select storage_key, file_name, mime from documents where id = $1', [id]);
     if (!d) throw new DomainError('NOT_FOUND', 'Document not found', 404);
     const body = await svc().files.get(d.storage_key);
-    res.setHeader('content-type', d.mime === 'pdf' ? 'application/pdf' : 'application/octet-stream');
-    res.setHeader('content-disposition', `inline; filename="${d.file_name.replace(/"/g, '')}"`);
+    // PDFs and images open in the browser; Word, Excel and ZIP files download. Never served as HTML.
+    const type = ({ pdf: 'application/pdf', png: 'image/png', jpeg: 'image/jpeg' } as Record<string, string>)[d.mime ?? ''];
+    res.setHeader('content-type', type ?? 'application/octet-stream');
+    res.setHeader('content-disposition', `${type ? 'inline' : 'attachment'}; filename="${d.file_name.replace(/["\r\n]/g, '')}"`);
     res.setHeader('cache-control', 'private, no-store');
     res.setHeader('x-content-type-options', 'nosniff');
     res.send(body);
@@ -323,10 +325,10 @@ export class TendersController {
   @Get('documents/:id/pages/:page')
   async page(@Param('id', ParseUUIDPipe) id: string, @Param('page') page: string) {
     const n = z.coerce.number().int().positive().parse(page);
-    const row = await one<{ text: string; method: string }>(db(), 'select text, method from document_pages where document_id = $1 and page = $2', [id, n]);
-    const meta = await one<{ file_name: string; pages: number | null }>(db(), 'select file_name, pages from documents where id = $1', [id]);
+    const row = await one<{ text: string; method: string; label: string | null; confidence: number | null }>(db(), 'select text, method, label, confidence from document_pages where document_id = $1 and page = $2', [id, n]);
+    const meta = await one<{ file_name: string; pages: number | null; format: string | null }>(db(), 'select file_name, pages, format from documents where id = $1', [id]);
     if (!row || !meta) throw new DomainError('NOT_FOUND', 'Page not found', 404);
-    return { page: n, pages: meta.pages, fileName: meta.file_name, text: row.text, method: row.method };
+    return { page: n, pages: meta.pages, fileName: meta.file_name, format: meta.format, text: row.text, method: row.method, label: row.label, confidence: row.confidence };
   }
 
   // ---------- review queue ----------

@@ -4,5 +4,10 @@
   "private": true,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "dependencies": {"pdf-lib":"^1.17.1"}
+  "dependencies": {
+    "pdf-lib": "^1.17.1",
+    "fflate": "^0.8.2",
+    "@napi-rs/canvas": "^0.1.65",
+    "unpdf": "^0.12.1"
+  }
 }

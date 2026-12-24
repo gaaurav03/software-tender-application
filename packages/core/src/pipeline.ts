@@ -1,13 +1,14 @@
-import { db, one, q, tx, type Queryable } from '@tf/db';
+import { db, one, q, tx, withAdvisoryLock, type Queryable } from '@tf/db';
 import {
   checkEligibility, checkExtractedValues, classifyTitle, hasIndicScript, decideAlertLevel, decideWorkType, duplicateVerdict, formatIST, isScorable,
-  matchSkills, scoreTender, WORK_TYPE_LABEL, type EligibilityResult, type LocationMatch, type RulesConfig, type TenderRequirements,
+  matchSkills, sameValue, scoreTender, WORK_TYPE_LABEL, type EligibilityResult, type LocationMatch, type RulesConfig, type TenderRequirements,
   type WorkType, type WorkTypeJudgement,
 } from '@tf/domain';
-import { extractPdfPages, freeFormSections, inputHash, readChangeNotice, readGemFields, sha256, sniffFileType, verifyAnswerEvidence, type FactCandidate } from '@tf/documents';
+import { extractInSandbox, freeFormSections, inputHash, type AiReader, type AiResult, readChangeNotice, readGemFields, sha256, sniffFileType, verifyAnswerEvidence, type FactCandidate } from '@tf/documents';
 import { composeTenderAlert } from '@tf/messaging';
 import { applyTenderChanges, getTender, replanReminders, scheduleNoDecision, type TenderRow } from './changes';
 import { aiSpentTodayPaise, currentProfile, currentRules, enqueue, getSettings, JOBS, svc, tenderUrl } from './infra';
+import { env } from '@tf/config';
 import { upsertSimpleFact } from './ingest';
 import { activeUsers, queueMessage } from './notify';
 
@@ -15,10 +16,12 @@ import { activeUsers, queueMessage } from './notify';
 
 /** tender.classify: title rules, then the quick listing check. Every listing not clearly rejected gets its documents read. */
 export async function classifyTender(tenderId: string) {
-  const t = await getTender(db(), tenderId);
-  if (!t || t.pipeline_stage !== 'listed') return; // already past this step: safe to run twice
   const rules = await currentRules();
   await tx(async (c) => {
+    // Lock the tender row first, then check the stage: two overlapping runs (a retry, the seed and the
+    // worker) queue up here and the second finds the step already done. Safe to run twice, even at once.
+    const t = await getTender(c, tenderId, true);
+    if (!t || t.pipeline_stage !== 'listed') return;
     if ((await applyTitleChecks(c, t, rules)) === 'rejected') return;
     await c.query(`update tenders set pipeline_stage = 'documents' where id = $1`, [tenderId]);
     await enqueue(c, JOBS.download, { tenderId }, { singletonKey: `download:${tenderId}` });
@@ -36,13 +39,13 @@ export async function applyTitleChecks(c: Queryable, t: TenderRow, rules: RulesC
   // EC-12: keep the original, store an English rendering beside it, and match on both.
   let titleEn = t.title_en;
   if (!titleEn && hasIndicScript(t.title)) {
-    const tr = await svc().ai.translate(t.title);
-    if (tr.ok && tr.value) {
-      titleEn = tr.value.text;
+    const tr = await callAiWithBudget('translate', { tenderId: t.id, documentId: null }, t.title, (reader) => reader.translate(t.title));
+    if (tr) {
+      titleEn = tr.text;
       await c.query('update tenders set title_en = $2 where id = $1', [t.id, titleEn]);
       await upsertSimpleFact(c, t.id, {
-        field: 'title_translation', value: tr.value, method: svc().ai.provider === 'deterministic' ? 'code' : 'ai', rank: 2, confidence: tr.value.complete ? 0.9 : 0.6,
-        display: tr.value.complete ? titleEn : `${titleEn} (partial: ${tr.value.untranslated.length} word(s) not in the glossary)`,
+        field: 'title_translation', value: tr, method: svc().ai.provider === 'deterministic' ? 'code' : 'ai', rank: 2, confidence: tr.complete ? 0.9 : 0.6,
+        display: tr.complete ? titleEn : `${titleEn} (partial: ${tr.untranslated.length} word(s) not in the glossary)`,
       });
     }
   }
@@ -74,48 +77,67 @@ async function saveRejection(c: Queryable, t: TenderRow, decision: ReturnType<ty
 
 // ---------- step: download ----------
 
-/** document.download: the bid document and every change notice, one level deep, from approved addresses only. */
+/** Files the readers can open: PDF (with OCR for scans), Word, Excel, ZIP and scanned images. */
+const READABLE = new Set(['pdf', 'zip', 'png', 'jpeg']);
+const EXT: Record<string, string> = { pdf: '.pdf', zip: '.zip', png: '.png', jpeg: '.jpg' };
+
+/** document.download: the bid document and every change notice from approved addresses only. */
 export async function downloadDocuments(tenderId: string) {
   const c = db();
   const sightings = await q<{ source_id: string; doc_urls: { url: string; kind: string }[] }>(c, 'select source_id, doc_urls from tender_sightings where tender_id = $1', [tenderId]);
   let added = 0;
   for (const s of sightings) {
-    const connector = svc().sources[s.source_id];
-    if (!connector) continue;
-    for (const d of s.doc_urls) {
-      const known = await one(c, `select 1 from documents where tender_id = $1 and url = $2 and read_status <> 'failed'`, [tenderId, d.url]);
-      if (known) continue;
-      try {
-        const page = await connector.fetchDocument(d.url);
-        const kind = sniffFileType(page.body);
-        const hash = sha256(page.body);
-        const key = `documents/${tenderId}/${hash}.${kind === 'pdf' ? 'pdf' : 'bin'}`;
-        await svc().files.put(key, page.body);
-        const fileName = decodeURIComponent(new URL(page.url).pathname.split('/').filter(Boolean).join('-')) + (kind === 'pdf' ? '.pdf' : '');
-        // Unique on tender + hash: the same document under a new name is not read again (EC-30).
-        const row = await one<{ id: string }>(
-          c,
-          `insert into documents (tender_id, kind, file_name, url, hash, size_bytes, mime, storage_key, read_status)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (tender_id, hash) do nothing returning id`,
-          [tenderId, d.kind, fileName, d.url, hash, page.body.length, kind, key, kind === 'pdf' ? 'pending' : 'needs_manual'],
-        );
-        if (row && kind === 'pdf') {
-          added++;
-          await enqueue(null, JOBS.read, { documentId: row.id }, { singletonKey: `read:${row.id}` });
-        } else if (row) {
-          await openReview(c, tenderId, 'unreadable_document', { documentId: row.id, reason: `Unsupported file type: ${kind}` });
-        }
-      } catch (e) {
-        // EC-29: link expired or blocked. Show "Document needs manual download" with an upload button.
-        await c.query(
-          `insert into documents (tender_id, kind, file_name, url, read_status, error) values ($1,$2,$3,$4,'needs_manual',$5)`,
-          [tenderId, d.kind, d.url.split('/').pop() ?? 'document', d.url, `Document needs manual download: ${e instanceof Error ? e.message : String(e)}`],
-        );
-        await openReview(c, tenderId, 'unreadable_document', { url: d.url, reason: 'Download failed' });
-      }
-    }
+    for (const d of s.doc_urls) if (await fetchDocument(c, tenderId, s.source_id, d.url, d.kind, null)) added++;
   }
   if (!added) await enqueue(null, JOBS.assess, { tenderId }, { singletonKey: `assess:${tenderId}` });
+}
+
+/**
+ * Downloads one file, stores it and queues reading. Returns true when a new readable file was queued.
+ * The connector's client only fetches approved hosts and blocks private addresses on every redirect.
+ */
+async function fetchDocument(c: Queryable, tenderId: string, sourceId: string, url: string, kind: string, parentId: string | null): Promise<boolean> {
+  const connector = svc().sources[sourceId];
+  if (!connector) return false;
+  const known = await one(c, `select 1 from documents where tender_id = $1 and url = $2 and read_status <> 'failed'`, [tenderId, url]);
+  if (known) return false;
+  try {
+    const page = await connector.fetchDocument(url);
+    const type = sniffFileType(page.body);
+    const hash = sha256(page.body);
+    const readable = READABLE.has(type);
+    const key = `documents/${tenderId}/${hash}${EXT[type] ?? '.bin'}`;
+    await svc().files.put(key, page.body);
+    const last = decodeURIComponent(new URL(page.url).pathname.split('/').filter(Boolean).pop() ?? 'document');
+    const fileName = /\.\w{2,4}$/.test(last) ? last : `${decodeURIComponent(new URL(page.url).pathname.split('/').filter(Boolean).join('-'))}${EXT[type] ?? ''}`;
+    // Unique on tender + hash: the same document under a new name is not read again (EC-30).
+    const row = await one<{ id: string }>(
+      c,
+      `insert into documents (tender_id, kind, file_name, url, hash, size_bytes, mime, storage_key, read_status, parent_document_id)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (tender_id, hash) do nothing returning id`,
+      [tenderId, kind, fileName, url, hash, page.body.length, type, key, readable ? 'pending' : 'needs_manual', parentId],
+    );
+    if (row && readable) {
+      await enqueue(null, JOBS.read, { documentId: row.id }, { singletonKey: `read:${row.id}` });
+      return true;
+    }
+    if (row) await openReview(c, tenderId, 'unreadable_document', { documentId: row.id, reason: `Unsupported file type: ${type}` });
+  } catch (e) {
+    // EC-29: link expired or blocked. Show "Document needs manual download" with an upload button.
+    await c.query(
+      `insert into documents (tender_id, kind, file_name, url, read_status, error, parent_document_id) values ($1,$2,$3,$4,'needs_manual',$5,$6)`,
+      [tenderId, kind, url.split('/').pop() ?? 'document', url, `Document needs manual download: ${e instanceof Error ? e.message : String(e)}`, parentId],
+    );
+    await openReview(c, tenderId, 'unreadable_document', { url, reason: 'Download failed' });
+  }
+  return false;
+}
+
+/** Links written in a bid document's text (GeM lists ATC and scope attachments this way). */
+function linksIn(pages: { text: string }[]): string[] {
+  const urls = new Set<string>();
+  for (const p of pages) for (const m of p.text.replace(/\s*\n\s*/g, ' ').matchAll(/https?:\/\/[^\s<>"')]+/g)) urls.add(m[0].replace(/[.,;:]+$/, ''));
+  return [...urls];
 }
 
 export async function openReview(c: Queryable, tenderId: string, kind: string, detail: object) {
@@ -127,20 +149,29 @@ export async function openReview(c: Queryable, tenderId: string, kind: string, d
 /** "Which source wins" (PRD §8): change notice 1, portal page 2, buyer terms 3, main document 4, provider 5. */
 function rankFor(f: FactCandidate, docKind: string): number {
   if (docKind === 'corrigendum' || f.method === 'change_notice') return 1;
-  if (f.method === 'ai' && /buyer added/i.test(f.rawText)) return 3;
-  return docKind === 'upload' ? 4 : 4;
+  // Files the buyer attached (linked from the bid document's terms) are "buyer-specific terms attached
+  // to the tender" and outrank the main bid document.
+  if (docKind === 'attachment' || (f.method === 'ai' && /buyer added/i.test(f.rawText))) return 3;
+  return 4;
 }
 
 const MUST_BE_EVIDENCED = new Set(['closing_at', 'estimated_value', 'emd', 'turnover_requirement']);
 
 /** document.read: text page by page, standard fields with code, free-form sections with the AI reader, evidence verified. */
 export async function readDocument(documentId: string) {
+  // One reader per document at a time. A second run (retry, seed and worker together) skips; if a
+  // reader dies, PostgreSQL drops its lock with the connection, so the retry is never blocked.
+  await withAdvisoryLock(`document.read:${documentId}`, () => readDocumentLocked(documentId));
+}
+
+async function readDocumentLocked(documentId: string) {
   const c = db();
-  const doc = await one<{ id: string; tender_id: string; kind: string; storage_key: string; read_status: string; hash: string }>(c, 'select * from documents where id = $1', [documentId]);
+  const doc = await one<{ id: string; tender_id: string; kind: string; storage_key: string; read_status: string; hash: string; file_name: string; parent_document_id: string | null }>(c, 'select * from documents where id = $1', [documentId]);
   if (!doc || doc.read_status === 'read') return;
   await c.query(`update documents set read_status = 'reading' where id = $1`, [documentId]);
   const bytes = await svc().files.get(doc.storage_key);
-  const ex = await extractPdfPages(new Uint8Array(bytes));
+  // PRD §12: documents open in a separate process with no network, 2 GB memory and a 5-minute limit.
+  const ex = await extractInSandbox(new Uint8Array(bytes), doc.file_name, { ocr: env().OCR_ENABLED });
   if (!ex.ok) {
     // EC-26: mark it, continue with the other files, and ask a person for a readable copy.
     await c.query(`update documents set read_status = 'needs_manual', error = $2 where id = $1`, [documentId, ex.message]);
@@ -150,13 +181,28 @@ export async function readDocument(documentId: string) {
   }
   await tx(async (t) => {
     for (const p of ex.pages) {
-      await t.query('insert into document_pages (document_id, page, text, method) values ($1,$2,$3,$4) on conflict (document_id, page) do update set text = excluded.text', [documentId, p.page, p.text, p.method]);
+      await t.query(
+        `insert into document_pages (document_id, page, text, method, label, confidence) values ($1,$2,$3,$4,$5,$6)
+         on conflict (document_id, page) do update set text = excluded.text, method = excluded.method, label = excluded.label, confidence = excluded.confidence`,
+        [documentId, p.page, p.text, p.method, p.label ?? null, p.confidence ?? null],
+      );
     }
-    await t.query(`update documents set pages = $2 where id = $1`, [documentId, ex.pageCount]);
+    await t.query(`update documents set pages = $2, format = $3, notes = $4 where id = $1`, [documentId, ex.pageCount, ex.format ?? null, JSON.stringify(ex.notes ?? [])]);
   });
-  const ocrPages = ex.pages.filter((p) => p.method === 'needs_ocr').length;
+  // EC-27: follow links in the bid document one level deep. Attachments are not followed further.
+  if (doc.kind === 'bid' && !doc.parent_document_id) {
+    const sighting = await one<{ source_id: string }>(c, 'select source_id from tender_sightings where tender_id = $1 order by first_seen_at limit 1', [doc.tender_id]);
+    if (sighting) for (const url of linksIn(ex.pages)) await fetchDocument(c, doc.tender_id, sighting.source_id, url, 'attachment', documentId);
+  }
+  const unreadPages = ex.pages.filter((p) => p.method === 'needs_ocr').length;
+  const ocrPages = ex.pages.filter((p) => p.method === 'ocr');
+  const ocrPageSet = new Set(ocrPages.map((p) => p.page));
   const rules = await currentRules();
-  const coded = doc.kind === 'corrigendum' ? readChangeNotice(ex.pages) : readGemFields(ex.pages);
+  // EC-25: facts read from OCR text carry the page's OCR confidence. Key money and date fields read
+  // this way are shown as "Needs checking": OCR can turn 8 into 3 and nobody should rely on that.
+  const coded = (doc.kind === 'corrigendum' ? readChangeNotice(ex.pages) : readGemFields(ex.pages)).map((f) =>
+    f.page !== null && ocrPageSet.has(f.page) ? { ...f, confidence: Math.min(f.confidence, ex.pages[f.page - 1]?.confidence ?? 0.7), flags: [...f.flags, 'ocr_read'] } : f,
+  );
   let aiFacts: FactCandidate[] = [];
   let judgement: WorkTypeJudgement | null = null;
   let injection = false;
@@ -167,7 +213,7 @@ export async function readDocument(documentId: string) {
       aiFacts = verifyAnswerEvidence(answer.facts, (p) => ex.pages[p - 1]?.text);
       judgement = answer.workType;
       injection = answer.injectionSuspected;
-      if (ocrPages) judgement = { ...judgement, confidence: Math.max(0, judgement.confidence - 0.15) }; // EC-25: lower confidence after OCR
+      if (ocrPages.length) judgement = { ...judgement, confidence: Math.max(0, judgement.confidence - 0.15) }; // EC-25: lower confidence after OCR
     } else {
       await c.query(`update documents set error = 'Needs manual reading' where id = $1`, [documentId]);
       await openReview(c, doc.tender_id, 'unreadable_document', { documentId, reason: 'Needs manual reading (AI step failed or over budget)' });
@@ -180,33 +226,51 @@ export async function readDocument(documentId: string) {
       await upsertSimpleFact(t, doc.tender_id, { field: 'document_work_type', value: judgement, display: `${WORK_TYPE_LABEL[judgement.workType]} (${judgement.confidence.toFixed(2)})`, method: 'ai', rank: 4, page: scopeQuote?.page ?? null, quote: scopeQuote?.quote ?? null, documentId, confidence: judgement.confidence });
     }
     if (injection) await upsertSimpleFact(t, doc.tender_id, { field: 'injection_text', value: true, display: 'Document contains instructions aimed at automated readers; ignored', method: 'code', rank: 4, documentId });
-    await t.query(`update documents set read_status = 'read', read_at = now(), error = $2 where id = $1`, [documentId, ocrPages ? `${ocrPages} page(s) need OCR` : null]);
+    await t.query(`update documents set read_status = 'read', read_at = now(), error = $2 where id = $1`, [documentId, unreadPages ? `${unreadPages} scanned page(s) could not be read` : null]);
+    // EC-25: a scan that left key fields unread goes to a person.
+    if (ocrPages.length && doc.kind === 'bid') {
+      const missing = ['closing_at', 'estimated_value', 'emd'].filter((k) => !coded.some((f) => f.field === k && f.value !== null));
+      if (missing.length) await openReview(t, doc.tender_id, 'unreadable_document', { documentId, reason: `Scanned document: ${missing.join(', ')} not found by OCR` });
+    }
     await syncTenderFromFacts(t, doc.tender_id, doc.kind === 'corrigendum' ? 'corrigendum' : 'document_read');
   });
   await enqueue(null, JOBS.assess, { tenderId: doc.tender_id }, { singletonKey: `assess:${doc.tender_id}` });
 }
 
-async function readFreeFormWithBudget(tenderId: string, documentId: string, sections: { heading: string; page: number; text: string }[], rules: RulesConfig) {
+/**
+ * Every AI call goes through here: the daily cap, the provider-down fallback, the answer cache and the
+ * cost log (PRD §8, §12). At the cap, or when the provider fails, reading continues on the rule-based reader.
+ */
+async function callAiWithBudget<T>(
+  kind: 'free_form' | 'translate',
+  ids: { tenderId: string; documentId: string | null },
+  input: unknown,
+  call: (reader: AiReader) => Promise<AiResult<T>>,
+): Promise<T | null> {
   const c = db();
   const s = await getSettings(c);
   const ai = svc().ai;
-  const hash = inputHash({ sections, promptVersion: ai.promptVersion });
   const spent = await aiSpentTodayPaise(c);
-  // Spending cap: pause AI reading at 100% but keep collecting with title rules and basic alerts.
   const useFallback = ai.provider === 'deterministic' || s.ai.paused || spent >= s.ai.dailyCapPaise;
   const reader = useFallback ? svc().fallbackAi : ai;
-  const r = await reader.readFreeForm({ sections }, rules);
+  const hash = inputHash({ kind, input, provider: reader.provider, model: reader.model, promptVersion: reader.promptVersion });
+  const cached = await one<{ result: T }>(c, `select result from ai_calls where input_hash = $1 and prompt_version = $2 and ok and result is not null`, [hash, reader.promptVersion]);
+  if (cached) return cached.result;
+  const r = await call(reader);
   await c.query(
-    `insert into ai_calls (tender_id, document_id, provider, model, prompt_version, input_hash, input_tokens, output_tokens, cost_paise, ok, error)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict do nothing`,
-    [tenderId, documentId, reader.provider, reader.model, reader.promptVersion, hash, r.usage.inputTokens, r.usage.outputTokens, r.usage.costPaise, r.ok, r.ok ? null : r.error],
+    `insert into ai_calls (tender_id, document_id, provider, model, prompt_version, input_hash, input_tokens, output_tokens, cost_paise, ok, error, result, kind)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) on conflict do nothing`,
+    [ids.tenderId, ids.documentId, reader.provider, reader.model, reader.promptVersion, hash, r.usage.inputTokens, r.usage.outputTokens, r.usage.costPaise, r.ok, r.ok ? null : r.error, r.ok ? JSON.stringify(r.value) : null, kind],
   );
   if (!r.ok && reader !== svc().fallbackAi) {
-    const fb = await svc().fallbackAi.readFreeForm({ sections }, rules); // provider down: keep going on rules
+    const fb = await call(svc().fallbackAi); // provider down: keep going on rules
     return fb.ok ? fb.value : null;
   }
   return r.ok ? r.value : null;
 }
+
+const readFreeFormWithBudget = (tenderId: string, documentId: string, sections: { heading: string; page: number; text: string }[], rules: RulesConfig) =>
+  callAiWithBudget('free_form', { tenderId, documentId }, sections, (reader) => reader.readFreeForm({ sections }, rules));
 
 interface CurrentFact { id: string; field: string; value: unknown; method: string; source_rank: number; display: string; certainty: string; }
 
@@ -218,7 +282,7 @@ interface CurrentFact { id: string; field: string; value: unknown; method: strin
 async function saveFact(c: Queryable, tenderId: string, documentId: string, f: FactCandidate, rank: number) {
   const cur = await one<CurrentFact>(c, 'select id, field, value, method, source_rank, display, certainty from facts where tender_id = $1 and field = $2 and superseded_by is null', [tenderId, f.field]);
   const certain = f.value !== null && (f.method === 'code' || f.method === 'change_notice' || (f.method === 'ai' && !f.flags.includes('evidence_not_found')));
-  const flagged = f.flags.some((x) => x.startsWith('unparsed') || x === 'midnight_needs_confirmation');
+  const flagged = f.flags.some((x) => x.startsWith('unparsed') || x === 'midnight_needs_confirmation') || (f.flags.includes('ocr_read') && MUST_BE_EVIDENCED.has(f.field));
   const certainty = !certain || flagged ? 'needs_checking' : MUST_BE_EVIDENCED.has(f.field) && !f.quote ? 'needs_checking' : 'certain';
   const insert = async (supersededBy: string | null, cert = certainty) => {
     const id = (await one<{ id: string }>(c, 'select gen_random_uuid() as id'))!.id;
@@ -234,7 +298,7 @@ async function saveFact(c: Queryable, tenderId: string, documentId: string, f: F
     await c.query('update facts set superseded_by = null where id = $1', [id]);
     return;
   }
-  const same = JSON.stringify(cur.value) === JSON.stringify(f.value);
+  const same = sameValue(cur.value, f.value);
   if (cur.method === 'person') {
     if (rank === 1 && !same) await c.query('update facts set needs_reconfirmation = true where id = $1', [cur.id]);
     await insert(cur.id);

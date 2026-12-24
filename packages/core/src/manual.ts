@@ -69,7 +69,7 @@ export async function addManualTender(actor: Actor, input: ManualTenderInput, fi
   for (const f of files) {
     const hash = sha256(f.body);
     const kind = sniffFileType(f.body);
-    const key = `uploads/${hash}${kind === 'pdf' ? '.pdf' : ''}`;
+    const key = `uploads/${hash}${UPLOAD_EXT[kind] ?? ''}`;
     await svc().files.put(key, f.body);
     stored.push({ key, hash, name: f.name.replace(/[^\w.\- ]+/g, '_').slice(0, 120), kind, size: f.body.length });
   }
@@ -97,9 +97,9 @@ export async function addManualTender(actor: Actor, input: ManualTenderInput, fi
         c,
         `insert into documents (tender_id, kind, file_name, hash, size_bytes, mime, storage_key, read_status, uploaded_by)
          values ($1,'upload',$2,$3,$4,$5,$6,$7,$8) on conflict (tender_id, hash) do nothing returning id`,
-        [t.id, s.name, s.hash, s.size, s.kind, s.key, s.kind === 'pdf' ? 'pending' : 'needs_manual', actor.id],
+        [t.id, s.name, s.hash, s.size, s.kind, s.key, readableUpload(s.kind, s.name) ? 'pending' : 'needs_manual', actor.id],
       );
-      if (doc && s.kind !== 'pdf') await openReview(c, t.id, 'unreadable_document', { documentId: doc.id, reason: `Unsupported file type: ${s.kind}. Read it by hand.` });
+      if (doc && !readableUpload(s.kind, s.name)) await openReview(c, t.id, 'unreadable_document', { documentId: doc.id, reason: unreadableReason(s.kind) });
     }
     await follow(c, t.id, actor.id, 'added');
     await audit(c, { userId: actor.id, action: 'tender.add', recordType: 'tender', recordId: t.id, after: { title: t.title, source: input.sourceLabel, files: stored.length } });
@@ -114,13 +114,26 @@ export async function addManualTender(actor: Actor, input: ManualTenderInput, fi
   });
 }
 
+const UPLOAD_EXT: Record<string, string> = { pdf: '.pdf', zip: '.zip', png: '.png', jpeg: '.jpg' };
+
+/** PDF (scans via OCR), Word, Excel and ZIP (all sniffed as zip), images, and plain text or CSV. */
+function readableUpload(kind: string, name: string) {
+  return kind in UPLOAD_EXT || (kind === 'unknown' && /\.(txt|csv)$/i.test(name));
+}
+
+function unreadableReason(kind: string) {
+  return kind === 'office_legacy'
+    ? 'Old Word or Excel format (.doc or .xls). Save it as PDF, .docx or .xlsx and upload again'
+    : `This file type (${kind}) cannot be read. Upload a PDF, Word, Excel, ZIP or image file`;
+}
+
 /** EC-26 / EC-29: a person uploads a readable copy of a document that could not be read or downloaded. */
 export async function uploadDocument(actor: Actor, tenderId: string, file: UploadedFile, replacesId: string | null) {
   if (file.body.length > MAX_FILE_BYTES) throw new DomainError('VALIDATION', 'Files must be 200 MB or smaller', 400);
   const hash = sha256(file.body);
   const kind = sniffFileType(file.body);
-  if (kind !== 'pdf') throw new DomainError('UNSUPPORTED', `This build reads PDF files. ${kind.toUpperCase()} files are stored for people to open.`, 422);
-  const key = `uploads/${hash}.pdf`;
+  if (!readableUpload(kind, file.name)) throw new DomainError('UNSUPPORTED', unreadableReason(kind), 422);
+  const key = `uploads/${hash}${UPLOAD_EXT[kind] ?? ''}`;
   await svc().files.put(key, file.body);
   return tx(async (c) => {
     const t = await one(c, 'select id from tenders where id = $1', [tenderId]);
@@ -128,8 +141,8 @@ export async function uploadDocument(actor: Actor, tenderId: string, file: Uploa
     const doc = await one<{ id: string }>(
       c,
       `insert into documents (tender_id, kind, file_name, hash, size_bytes, mime, storage_key, read_status, uploaded_by)
-       values ($1,'upload',$2,$3,$4,'pdf',$5,'pending',$6) on conflict (tender_id, hash) do nothing returning id`,
-      [tenderId, file.name.replace(/[^\w.\- ]+/g, '_').slice(0, 120), hash, file.body.length, key, actor.id],
+       values ($1,'upload',$2,$3,$4,$5,$6,'pending',$7) on conflict (tender_id, hash) do nothing returning id`,
+      [tenderId, file.name.replace(/[^\w.\- ]+/g, '_').slice(0, 120), hash, file.body.length, kind, key, actor.id],
     );
     if (!doc) throw new DomainError('DUPLICATE_FILE', 'This exact file is already attached to the tender', 409);
     if (replacesId) await c.query(`update documents set error = coalesce(error,'') || ' Replaced by an upload.' where id = $1 and tender_id = $2`, [replacesId, tenderId]);

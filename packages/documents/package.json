@@ -4,5 +4,13 @@
   "private": true,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "dependencies": {"unpdf":"^0.12.1","@tf/domain":"*"}
+  "dependencies": {
+    "unpdf": "^0.12.1",
+    "@tf/domain": "*",
+    "fflate": "^0.8.2",
+    "tesseract.js": "^5.1.1",
+    "@napi-rs/canvas": "^0.1.65",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/hin": "^1.0.0"
+  }
 }

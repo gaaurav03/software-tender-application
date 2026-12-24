@@ -35,6 +35,10 @@ export interface BidDef {
   limited?: boolean;
   /** Serve a damaged PDF for this bid (EC-26). */
   brokenDoc?: boolean;
+  /** The bid document links to a ZIP with a Word scope and an Excel BOQ; the scope is only there (EC-27). */
+  attachment?: { file: string; scope: string[][]; boq: (string | number)[][] };
+  /** Serve the bid document as a rotated scan with no text layer (EC-25). */
+  scanned?: boolean;
   /** Not visible when the server starts; published one at a time from the demo controls. */
   queued?: boolean;
 }
@@ -311,6 +315,40 @@ export const BIDS: BidDef[] = [
     bidType: 'service', quantity: 1, ministry: 'Rajasthan', department: 'Medical, Health and Family Welfare Department', organisation: 'Sawai Man Singh Hospital', office: 'Jaipur', state: 'Rajasthan',
     startH: -3, endH: 8 * D + 15, valueRupees: 680_000, scope: ['Supply of 12V 42Ah sealed maintenance-free batteries for online UPS systems.'],
   },
+  // EC-27: the listing and the bid document say almost nothing; the scope is only in the attachment.
+  {
+    id: 38, bidNumber: 'GEM/2026/B/7745016', listTitle: 'Custom Bid for Services - 8000712...', fullTitle: 'Custom Bid for Services - 80007124 Services as per attached scope',
+    bidType: 'custom', quantity: 1, ministry: 'Kerala', department: 'Higher Education Department', organisation: 'University of Kerala', office: 'Thiruvananthapuram', state: 'Kerala',
+    startH: -6, endH: 14 * D + 15, valueRupees: 2_800_000, emdRupees: 56_000, turnoverLakh: 40, experienceYears: 3, mse: 'Yes', startup: 'Yes', mseEmdExempt: 'Yes', contractMonths: 36,
+    scope: ['The detailed scope of work, technical specifications and bill of quantities are given in the attachment linked below.'],
+    atc: ['Scope of work, specifications and BOQ are attached: {{attachment}}'],
+    documentsRequired: ['Experience Criteria', 'Bidder Turnover', 'Certificate (Requested in ATC)'],
+    attachment: {
+      file: 'scope-and-boq.zip',
+      scope: [
+        ['Scope of Work', 'Design, development and implementation of a web-based Hostel Management System for the University of Kerala covering admissions, room allotment, mess billing and online fee payment.',
+          'The system shall be developed as a responsive web application with a mobile app for students, integrated with the university ERP and the SBI payment gateway through REST APIs.',
+          'Technology: React, Node.js and PostgreSQL, hosted on the State Data Centre.'],
+        ['Support and Maintenance', 'The selected agency shall provide maintenance and support for three years after go-live, including bug fixes, minor enhancements and security patches.',
+          'Source code and documentation shall be handed over to the University.'],
+      ],
+      boq: [
+        ['S.No', 'Item', 'Quantity', 'Estimated cost (Rs lakh)'],
+        [1, 'Design and development of hostel management web application', 1, 18],
+        [2, 'Student mobile application (Android and iOS)', 1, 6],
+        [3, 'Annual maintenance and support (per year)', 3, 1.3],
+      ],
+    },
+  },
+  // EC-25: the bid document is a scanned, rotated copy with no text layer.
+  {
+    id: 39, bidNumber: 'GEM/2026/B/7745123', listTitle: 'Development of Online Examination and Result Processing System', fullTitle: 'Development of Online Examination and Result Processing System',
+    bidType: 'service', quantity: 1, ministry: 'Odisha', department: 'School and Mass Education Department', organisation: 'Board of Secondary Education, Odisha', office: 'Cuttack', state: 'Odisha',
+    startH: -7, endH: 12 * D + 15, valueRupees: 4_500_000, emdRupees: 90_000, turnoverLakh: 75, experienceYears: 3, mse: 'Yes', startup: 'No', mseEmdExempt: 'Yes', contractMonths: 24,
+    scope: ['Design, development and maintenance of an online examination and result processing system with candidate registration, question bank, online tests and result publication.'],
+    documentsRequired: ['Experience Criteria', 'Bidder Turnover'],
+    scanned: true,
+  },
   // Queued bids: published one at a time from the Sources page demo controls.
   {
     id: 31, queued: true, bidNumber: 'GEM/2026/B/7746120', listTitle: 'Design and Development of e-Governance Portal for Labour Department', fullTitle: 'Design and Development of e-Governance Portal for Labour Department',
@@ -338,5 +376,13 @@ export const BIDS: BidDef[] = [
     id: 33, queued: true, bidNumber: 'GEM/2026/B/7746402', listTitle: 'Laptop - Notebook', fullTitle: 'Laptop - Notebook (Q2)',
     bidType: 'product', quantity: 60, ministry: 'Ministry of Education', department: 'Department of School Education', organisation: 'Navodaya Vidyalaya Samiti', office: 'Noida', state: 'Uttar Pradesh',
     startH: 0, endH: 9 * D + 15, valueRupees: 3_900_000, scope: ['Supply of laptops.'],
+  },
+  {
+    // Closes three days after it is published: in a catch-up it must still alert individually (EC-09).
+    id: 40, queued: true, bidNumber: 'GEM/2026/B/7746555', listTitle: 'Development of Online Grievance Redressal Portal', fullTitle: 'Development of Online Grievance Redressal Portal',
+    bidType: 'service', quantity: 1, ministry: 'Haryana', department: 'Department of Administrative Reforms', organisation: 'Haryana State Electronics Development Corporation', office: 'Chandigarh', state: 'Haryana',
+    startH: 0, endH: 3 * D + 15, valueRupees: 1_900_000, emdRupees: 38_000, turnoverLakh: 30, experienceYears: 2, mse: 'Yes', startup: 'Yes', mseEmdExempt: 'Yes', contractMonths: 12,
+    scope: ['Design, development and maintenance of an online grievance redressal portal with citizen login, SMS updates and an officer dashboard.'],
+    documentsRequired: ['Experience Criteria', 'Bidder Turnover'],
   },
 ];

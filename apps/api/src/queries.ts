@@ -136,7 +136,10 @@ export async function tenderDetail(id: string, user: SessionUser) {
                from facts o left join documents od on od.id = o.document_id where o.tender_id = f.tender_id and o.field = f.field and o.superseded_by = f.id) as earlier
           from facts f left join documents d on d.id = f.document_id left join users cu on cu.id = f.corrected_by
          where f.tender_id = $1 and f.superseded_by is null order by f.field`, [id]),
-    q(c, `select id, kind, file_name, url, size_bytes, pages, mime, read_status, error, created_at, read_at from documents where tender_id = $1 order by created_at`, [id]),
+    q(c, `select d.id, d.kind, d.file_name, d.url, d.size_bytes, d.pages, d.mime, d.format, d.notes, d.parent_document_id, d.read_status, d.error, d.created_at, d.read_at,
+             (select count(*)::int from document_pages p where p.document_id = d.id and p.method = 'ocr') as ocr_pages,
+             (select round(avg(p.confidence)::numeric, 2)::float from document_pages p where p.document_id = d.id and p.method = 'ocr') as ocr_confidence
+           from documents d where d.tender_id = $1 order by d.created_at`, [id]),
     q(c, `select ci.*, u.name as assignee_name from checklist_items ci left join users u on u.id = ci.assignee_id where ci.tender_id = $1 order by ci.origin = 'standing', ci.sort, ci.created_at`, [id]),
     q(c, `select cm.id, cm.body, cm.created_at, u.name as user_name, u.id as user_id from comments cm join users u on u.id = cm.user_id where cm.tender_id = $1 order by cm.created_at`, [id]),
     q(c, `select v.version, v.changes, v.seen_at, v.reason, u.name as actor_name from tender_versions v left join users u on u.id = v.actor_id where v.tender_id = $1 order by v.version desc`, [id]),

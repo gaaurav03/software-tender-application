@@ -1,5 +1,5 @@
 import { db, one, q, tx, withAdvisoryLock, type Queryable } from '@tf/db';
-import { DAY, formatIST, normalizeBuyer, normalizeTenderNumber } from '@tf/domain';
+import { DAY, formatIST, normalizeBuyer, normalizeTenderNumber, sameValue } from '@tf/domain';
 import { PortalBlockedError, RateLimitedError, type ListedTender, type PageRequest, type RawPage, type TenderSource } from '@tf/connectors';
 import { applyTenderChanges, type TenderRow } from './changes';
 import { currentRules, enqueue, getSettings, JOBS, svc } from './infra';
@@ -45,6 +45,10 @@ export async function runSourceCheck(sourceId: string, checkType: CheckType, opt
     }
     const connector = svc().sources[sourceId];
     if (!connector) throw new Error(`No connector for ${sourceId}`);
+    // EC-09: the server (or the worker) was off. A fast check that finds the last success too old
+    // becomes a full catch-up: every open bid and keyword is reread and older finds arrive quietly.
+    const downtimeMinutes = (await getSettings()).health.catchupAfterMinutes;
+    if (checkType === 'fast' && source.last_success_at && Date.now() - source.last_success_at.getTime() > downtimeMinutes * 60_000) checkType = 'catchup';
     const run = (await one<{ id: number; started_at: Date }>(pool, `insert into source_runs (source_id, check_type, status) values ($1,$2,'running') returning id, started_at`, [sourceId, checkType]))!;
     const totals: RunTotals = { pages: 0, rows: 0, new: 0, changed: 0, rejected: 0, portalTotal: null, warnings: [], newTenderIds: [] };
     const started = Date.now();
@@ -115,7 +119,7 @@ export async function runSourceCheck(sourceId: string, checkType: CheckType, opt
           [sourceId, checkType === 'keyword' ? null : totals.portalTotal, totals.new],
         );
       });
-      if (quiet && totals.new > 0) await sendImportSummary(sourceId, totals.newTenderIds, checkType);
+      if (quiet && totals.new > 0) await sendImportSummary(sourceId, totals.newTenderIds, checkType, run.id);
       if (checkType === 'nightly') await checkDisappeared(sourceId, run.started_at);
       return { status: 'succeeded' as const, ...totals };
     } catch (e) {
@@ -228,7 +232,9 @@ export async function saveListing(sourceId: string, l: ListedTender, opts: { qui
     // EC-04 / EC-05: a reverse auction is a price round, linked to its original bid, never a new opportunity.
     const parent = l.parentNumber ? await one<{ id: string; team_status: string }>(c, 'select id, team_status from tenders where tender_number_norm = $1 and buyer_norm = $2', [normalizeTenderNumber(l.parentNumber), buyerNorm]) : null;
     const isLimited = /limited tender|invited sellers/i.test(`${l.title} ${l.fullTitle ?? ''}`);
-    const quiet = opts.quiet && !(l.closingAt.getTime() - now.getTime() < 5 * DAY); // catch-up: instant alerts only for those closing within 5 days
+    // Catch-up and first import: one summary, and instant alerts only for those closing within N days (EC-09, EC-10).
+    const instantDays = (await getSettings(c)).alerts.catchupInstantDays;
+    const quiet = opts.quiet && !(l.closingAt.getTime() - now.getTime() < instantDays * DAY);
     const t = (await one<{ id: string }>(
       c,
       `insert into tenders (tender_number, tender_number_norm, title, buyer, buyer_norm, department, state, bid_type, start_at, published_at, closing_at, closing_time_stated,
@@ -272,7 +278,7 @@ export async function upsertSimpleFact(
   f: { field: string; value: unknown; display: string; rawText?: string | null; quote?: string | null; page?: number | null; documentId?: string | null; method: string; rank: number; confidence?: number; certainty?: string; userId?: string | null; reason?: string | null },
 ) {
   const cur = await one<{ id: string; value: unknown }>(c, 'select id, value from facts where tender_id = $1 and field = $2 and superseded_by is null', [tenderId, f.field]);
-  if (cur && JSON.stringify(cur.value) === JSON.stringify(f.value) && f.method !== 'person') return cur.id;
+  if (cur && sameValue(cur.value, f.value) && f.method !== 'person') return cur.id;
   const id = (await one<{ id: string }>(c, 'select gen_random_uuid() as id'))!.id;
   await c.query(
     `insert into facts (id, tender_id, document_id, field, value, display, raw_text, page, quote, confidence, method, certainty, source_rank, superseded_by, corrected_by, correction_reason)
@@ -284,11 +290,12 @@ export async function upsertSimpleFact(
   return id;
 }
 
-async function sendImportSummary(sourceId: string, tenderIds: string[], checkType: CheckType) {
+async function sendImportSummary(sourceId: string, tenderIds: string[], checkType: CheckType, runId: string | number) {
   await tx(async (c) => {
+    const days = (await getSettings(c)).alerts.catchupInstantDays;
     await notifyAdmins(c, {
-      tenderId: null, type: 'import_summary', version: 0, slot: `${sourceId}:${new Date().toISOString().slice(0, 13)}`,
-      text: `*${checkType === 'catchup' ? 'Catch-up' : 'First import'} finished*\n${tenderIds.length} open tenders were imported quietly from ${sourceId.toUpperCase()}. Software matches appear in the dashboard and the next digest; only tenders closing within 5 days alert individually.\n${svc().webUrl}/tenders`,
+      tenderId: null, type: 'import_summary', version: 0, slot: `${sourceId}:run:${runId}`,
+      text: `*${checkType === 'catchup' ? 'Catch-up' : 'First import'} finished*\n${tenderIds.length} open tenders were imported quietly from ${sourceId.toUpperCase()}. Software matches appear in the dashboard and the next digest; only tenders closing within ${days} days alert individually.\n${svc().webUrl}/tenders`,
     });
   });
 }
