@@ -1,0 +1,108 @@
+@import 'tailwindcss';
+
+/* Design tokens. Status colours carry meaning only and always appear with text. */
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', 'Noto Sans Devanagari', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'Segoe UI Mono', Menlo, monospace;
+
+  --color-canvas: #f6f6f3;
+  --color-surface: #ffffff;
+  --color-sunken: #f1f0ec;
+  --color-line: #e7e5df;
+  --color-line-strong: #d5d3cb;
+  --color-ink: #1a1a17;
+  --color-ink-2: #3b3a35;
+  --color-muted: #6c6a63;
+  --color-faint: #9b9990;
+
+  --color-brand: #2e47c9;
+  --color-brand-ink: #2238a8;
+  --color-brand-soft: #eef1fc;
+
+  --color-ok: #137447;
+  --color-ok-soft: #e7f4ec;
+  --color-warn: #9a5a06;
+  --color-warn-soft: #fcf2df;
+  --color-bad: #b42318;
+  --color-bad-soft: #fcebe9;
+  --color-violet: #6d3fc0;
+  --color-violet-soft: #f2edfb;
+
+  --radius-card: 12px;
+  --shadow-card: 0 1px 2px rgb(26 26 23 / 0.04), 0 0 0 1px rgb(26 26 23 / 0.02);
+  --shadow-pop: 0 10px 30px -10px rgb(26 26 23 / 0.25), 0 2px 6px rgb(26 26 23 / 0.06);
+
+  --animate-fade-in: fade-in 160ms ease-out;
+  --animate-slide-up: slide-up 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-shimmer: shimmer 1.4s linear infinite;
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes slide-up {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes shimmer {
+    from { background-position: -200% 0; }
+    to { background-position: 200% 0; }
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    font-feature-settings: 'cv11', 'ss01';
+  }
+  body {
+    @apply bg-canvas text-ink antialiased;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  ::selection {
+    background: #d9e0fb;
+  }
+  dialog::backdrop {
+    background: rgb(26 26 23 / 0.38);
+    backdrop-filter: blur(1px);
+  }
+  input, select, textarea, button {
+    font: inherit;
+  }
+}
+
+@layer components {
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .skeleton {
+    background: linear-gradient(90deg, #ecebe6 25%, #f5f4f0 50%, #ecebe6 75%);
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+    border-radius: 6px;
+  }
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: #d5d3cb transparent;
+  }
+  mark.evidence {
+    background: #fff1b8;
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 2px;
+    box-shadow: 0 0 0 1px #f0d97a;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
