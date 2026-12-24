@@ -24,6 +24,7 @@ interface State {
   cancelled: string[];
   scenario: Scenario;
   requests: number;
+  clockSkewSeconds?: number; // EC-24 drill: the portal's Date header runs ahead or behind
 }
 
 function istMidnight(at: Date): Date {
@@ -282,7 +283,8 @@ async function corrigendumPdf(b: LiveBid, n: number): Promise<Uint8Array> {
 // ---------- HTTP ----------
 
 function send(res: ServerResponse, status: number, body: string | Uint8Array, type = 'text/html; charset=utf-8') {
-  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
+  const date = new Date(Date.now() + (state.clockSkewSeconds ?? 0) * 1000).toUTCString();
+  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'access-control-allow-origin': '*', date });
   res.end(body);
 }
 
@@ -327,6 +329,12 @@ const server = createServer(async (req, res) => {
       state.scenario = mode;
       save();
       return send(res, 200, JSON.stringify({ scenario: mode }), 'application/json');
+    }
+    if (path === '/__control/clock' && req.method === 'POST') {
+      const body = await readJson(req);
+      state.clockSkewSeconds = Number(body.skewSeconds ?? 0);
+      save();
+      return send(res, 200, JSON.stringify({ clockSkewSeconds: state.clockSkewSeconds }), 'application/json');
     }
     if (path === '/__control/corrigendum' && req.method === 'POST') {
       const body = await readJson(req);

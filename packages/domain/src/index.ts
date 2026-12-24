@@ -12,3 +12,4 @@ export * from './status';
 export * from './reminders';
 export * from './dedupe';
 export * from './checks';
+export * from './translate';

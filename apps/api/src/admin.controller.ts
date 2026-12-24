@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Res } from '@ne
 import type { Response } from 'express';
 import { z } from 'zod';
 import {
-  boss, currentProfile, currentRules, deactivateUser, DomainError, getSettings, JOBS, previewRules, saveRules, sendDigest, setSetting,
+  aiSpentTodayPaise, boss, currentProfile, currentRules, deactivateUser, DomainError, getSettings, JOBS, previewRules, saveRules, sendDigest, setSetting,
   type Settings,
 } from '@tf/core';
 import { audit, db, one, q, tx } from '@tf/db';
@@ -197,7 +197,7 @@ export class AdminController {
   @Get('settings')
   async settings() {
     const s = await getSettings();
-    const spentToday = (await one<{ paise: number }>(db(), `select coalesce(sum(cost_paise),0)::bigint as paise from ai_calls where created_at >= date_trunc('day', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata'`))!.paise;
+    const spentToday = await aiSpentTodayPaise();
     const calls = await q(db(), `select provider, model, count(*)::int as n, coalesce(sum(cost_paise),0)::bigint as paise from ai_calls where created_at > now() - interval '7 days' group by provider, model`);
     const messages = await q(db(), `select channel, state, count(*)::int as n from messages where created_at > now() - interval '30 days' group by channel, state order by channel, state`);
     return { settings: s, aiSpentTodayPaise: spentToday, aiCalls: calls, messages };

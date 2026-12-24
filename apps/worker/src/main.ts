@@ -6,7 +6,7 @@ import { env } from '@tf/config';
 import { closeDb } from '@tf/db';
 import {
   alertDeadline, assessTender, boss, checkMessage, classifyTender, cleanup, downloadDocuments, handleInbound, JOBS, queueKeywordBatches,
-  readDocument, recheckFollowed, runSourceCheck, sendDigest, sendMessage, stopBoss, tick, type CheckType,
+  readDocument, recheckFollowed, recoverInterruptedJobs, runSourceCheck, sendDigest, sendMessage, stopBoss, tick, type CheckType,
 } from '@tf/core';
 
 /** Cron entries. Each gets its own queue so pg-boss keeps one schedule per name. Times are IST. */
@@ -48,6 +48,8 @@ class JobRunner implements OnApplicationBootstrap, OnApplicationShutdown {
 
   async onApplicationBootstrap() {
     const b = await boss('worker');
+    const recovered = await recoverInterruptedJobs();
+    if (recovered) this.log.warn(`${recovered} job(s) were cut off by the last shutdown and will be retried now`);
     for (const [name, h] of Object.entries(this.handlers)) {
       for (let i = 0; i < h.concurrency; i++) {
         await b.work(name, { batchSize: 1, pollingIntervalSeconds: 1 }, async (jobs: PgBoss.Job<Record<string, unknown>>[]) => {

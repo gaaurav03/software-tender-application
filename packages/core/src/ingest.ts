@@ -64,6 +64,10 @@ export async function runSourceCheck(sourceId: string, checkType: CheckType, opt
           }
           const page = await fetchAndStore(connector, sourceId, run.id, req);
           totals.pages++;
+          if (totals.pages === 1) {
+            const drift = await checkClock(sourceId, page, settings.health.maxClockDriftSeconds);
+            if (drift) totals.warnings.push(drift);
+          }
           const health = connector.checkHealth(page);
           if (!health.ok) throw new RunFailure(health.message, health.problem === 'captcha' || health.problem === 'login');
           const parsed = connector.parsePage(page, req);
@@ -136,6 +140,24 @@ async function planRequests(checkType: CheckType, keywordBatch?: string[]): Prom
   const keyword = terms.map((k) => ({ checkType, page: 1, keyword: k, bidType: null }) as PageRequest);
   if (checkType === 'keyword') return keyword;
   return [{ checkType, page: 1, bidType: 'service' }, ...keyword]; // nightly and catch-up reread everything
+}
+
+/**
+ * EC-24: the server clock decides reminders and "Missed". Compare it with the portal's Date header and
+ * alert the admin (once a day) if they differ by more than the limit. The run itself still succeeds.
+ */
+export async function checkClock(sourceId: string, page: RawPage, maxSeconds: number): Promise<string | null> {
+  if (!page.serverDate) return null;
+  const driftSeconds = Math.round((page.fetchedAt.getTime() - page.serverDate.getTime()) / 1000);
+  await db().query(
+    `insert into settings (key, value) values ('clock', jsonb_build_object('sourceId', $1::text, 'driftSeconds', $2::int, 'checkedAt', now()))
+     on conflict (key) do update set value = excluded.value, updated_at = now()`,
+    [sourceId, driftSeconds],
+  );
+  if (Math.abs(driftSeconds) <= maxSeconds) return null;
+  const msg = `Server clock differs from ${sourceId} by ${Math.abs(driftSeconds)} seconds (${driftSeconds > 0 ? 'ahead' : 'behind'}). Reminders and closing times depend on it: check time sync on the server.`;
+  await tx((t) => notifyAdmins(t, { tenderId: null, type: 'clock_drift', version: 0, slot: `clock:${new Date().toISOString().slice(0, 10)}`, text: `*Clock drift*\n${msg}` }));
+  return msg;
 }
 
 async function fetchAndStore(connector: TenderSource, sourceId: string, runId: number, req: PageRequest): Promise<RawPage> {

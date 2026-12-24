@@ -2,7 +2,7 @@ import { db, one, q, tx } from '@tf/db';
 import { addWorkingHours, DEFAULT_WORKING_HOURS, formatIST, isWithinWorkingHours, type WorkType } from '@tf/domain';
 import { composeDigest } from '@tf/messaging';
 import { applyTenderChanges } from './changes';
-import { currentRules, enqueue, getSettings, JOBS, svc, tenderUrl } from './infra';
+import { aiSpentTodayPaise, currentRules, enqueue, getSettings, JOBS, svc, tenderUrl } from './infra';
 import { activeUsers, notifyAdmins, queueMessage, type UserRow } from './notify';
 import { markClosed, processDueReminders } from './workflow';
 
@@ -17,6 +17,25 @@ export async function tick() {
   await retestPausedSources();
   await reviewQueueAge();
   await flushBurstSummaries();
+  await aiSpendWatch();
+}
+
+/** Daily AI spending cap: warn the admin at 80%, and say so at 100% when AI reading pauses (PRD §8). */
+export async function aiSpendWatch() {
+  const s = await getSettings();
+  if (s.ai.dailyCapPaise <= 0) return;
+  const spent = await aiSpentTodayPaise();
+  const pct = (spent / s.ai.dailyCapPaise) * 100;
+  if (pct < s.ai.warnPercent) return;
+  const day = formatIST(new Date()).slice(0, 11);
+  const rupees = (p: number) => `₹${(p / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+  const atCap = pct >= 100;
+  await tx((t) => notifyAdmins(t, {
+    tenderId: null, type: 'ai_budget', version: 0, slot: `${atCap ? 'cap' : 'warn'}:${day}`,
+    text: atCap
+      ? `*AI spending cap reached*\n${rupees(spent)} of ${rupees(s.ai.dailyCapPaise)} today. AI reading is paused until midnight IST. Collection continues with title rules, code-read fields and basic alerts.\n${svc().webUrl}/settings`
+      : `*AI spending at ${Math.floor(pct)}% of today's cap*\n${rupees(spent)} of ${rupees(s.ai.dailyCapPaise)}. At 100% AI reading pauses and collection continues on rules.\n${svc().webUrl}/settings`,
+  }));
 }
 
 /** Held messages whose quiet hours are over move back to the queue. */

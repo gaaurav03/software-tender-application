@@ -295,6 +295,22 @@ export const BIDS: BidDef[] = [
     startH: -12, endH: 12 * D + 15, valueRupees: 2_500_000, emdRupees: 50_000, turnoverLakh: 30, experienceYears: 2, mse: 'Yes',
     scope: ['The agency shall provide services as per the requirements of the Commissionerate detailed in the annexure to be shared with the selected bidder.'],
   },
+  // EC-12: Hindi-only listing titles. The bid documents keep English labels, as on GeM.
+  {
+    id: 36, bidNumber: 'GEM/2026/B/7744711', listTitle: 'नगर निगम के लिए मोबाइल ऐप एवं डैशबोर्ड का विकास', fullTitle: 'नगर निगम के लिए मोबाइल ऐप एवं डैशबोर्ड का विकास',
+    bidType: 'service', quantity: 1, ministry: 'Uttar Pradesh', department: 'Urban Development Department', organisation: 'Lucknow Municipal Corporation', office: 'Lucknow', state: 'Uttar Pradesh',
+    startH: -5, endH: 13 * D + 15, valueRupees: 3_200_000, emdRupees: 64_000, turnoverLakh: 50, experienceYears: 3, mse: 'Yes', startup: 'Yes', mseEmdExempt: 'Yes', contractMonths: 24,
+    scope: [
+      'Design and development of a citizen mobile application (Android and iOS) for property tax, water bills and grievance redressal, integrated with the existing municipal ERP through REST APIs.',
+      'Development of a web-based dashboard for officials with ward-wise analytics, and maintenance and support for two years.',
+    ],
+    documentsRequired: ['Experience Criteria', 'Bidder Turnover'],
+  },
+  {
+    id: 37, bidNumber: 'GEM/2026/B/7744790', listTitle: 'यूपीएस बैटरी की आपूर्ति एवं स्थापना', fullTitle: 'यूपीएस बैटरी की आपूर्ति एवं स्थापना',
+    bidType: 'service', quantity: 1, ministry: 'Rajasthan', department: 'Medical, Health and Family Welfare Department', organisation: 'Sawai Man Singh Hospital', office: 'Jaipur', state: 'Rajasthan',
+    startH: -3, endH: 8 * D + 15, valueRupees: 680_000, scope: ['Supply of 12V 42Ah sealed maintenance-free batteries for online UPS systems.'],
+  },
   // Queued bids: published one at a time from the Sources page demo controls.
   {
     id: 31, queued: true, bidNumber: 'GEM/2026/B/7746120', listTitle: 'Design and Development of e-Governance Portal for Labour Department', fullTitle: 'Design and Development of e-Governance Portal for Labour Department',

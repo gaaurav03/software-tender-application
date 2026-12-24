@@ -1,13 +1,13 @@
 import { db, one, q, tx, type Queryable } from '@tf/db';
 import {
-  checkEligibility, checkExtractedValues, classifyTitle, decideAlertLevel, decideWorkType, duplicateVerdict, formatIST, isScorable,
+  checkEligibility, checkExtractedValues, classifyTitle, hasIndicScript, decideAlertLevel, decideWorkType, duplicateVerdict, formatIST, isScorable,
   matchSkills, scoreTender, WORK_TYPE_LABEL, type EligibilityResult, type LocationMatch, type RulesConfig, type TenderRequirements,
   type WorkType, type WorkTypeJudgement,
 } from '@tf/domain';
 import { extractPdfPages, freeFormSections, inputHash, readChangeNotice, readGemFields, sha256, sniffFileType, verifyAnswerEvidence, type FactCandidate } from '@tf/documents';
 import { composeTenderAlert } from '@tf/messaging';
 import { applyTenderChanges, getTender, replanReminders, scheduleNoDecision, type TenderRow } from './changes';
-import { currentProfile, currentRules, enqueue, getSettings, JOBS, svc, tenderUrl } from './infra';
+import { aiSpentTodayPaise, currentProfile, currentRules, enqueue, getSettings, JOBS, svc, tenderUrl } from './infra';
 import { upsertSimpleFact } from './ingest';
 import { activeUsers, queueMessage } from './notify';
 
@@ -33,14 +33,28 @@ export async function classifyTender(tenderId: string) {
  * tenders added by hand, so both go through the same matching.
  */
 export async function applyTitleChecks(c: Queryable, t: TenderRow, rules: RulesConfig): Promise<'rejected' | 'continue'> {
-  const title = classifyTitle(t.title, rules);
+  // EC-12: keep the original, store an English rendering beside it, and match on both.
+  let titleEn = t.title_en;
+  if (!titleEn && hasIndicScript(t.title)) {
+    const tr = await svc().ai.translate(t.title);
+    if (tr.ok && tr.value) {
+      titleEn = tr.value.text;
+      await c.query('update tenders set title_en = $2 where id = $1', [t.id, titleEn]);
+      await upsertSimpleFact(c, t.id, {
+        field: 'title_translation', value: tr.value, method: svc().ai.provider === 'deterministic' ? 'code' : 'ai', rank: 2, confidence: tr.value.complete ? 0.9 : 0.6,
+        display: tr.value.complete ? titleEn : `${titleEn} (partial: ${tr.value.untranslated.length} word(s) not in the glossary)`,
+      });
+    }
+  }
+  const matchText = titleEn ? `${t.title} ${titleEn}` : t.title;
+  const title = classifyTitle(matchText, rules);
   await upsertSimpleFact(c, t.id, { field: 'title_rule', value: title, display: title.rule, method: 'code', rank: 2 });
   if (title.outcome === 'reject') {
     await saveRejection(c, t, { status: 'reject', judgement: { workType: title.workType!, confidence: 0.95, reason: `Title rule ${title.rule}`, method: 'title_rule' }, why: 'Clear non-software terms in the title and no software-work terms' }, rules);
     return 'rejected';
   }
   if (!title.generic) {
-    const listing = await svc().fallbackAi.classifyListing({ title: t.title, buyer: t.buyer }, rules);
+    const listing = await svc().fallbackAi.classifyListing({ title: matchText, buyer: t.buyer }, rules);
     if (listing.ok) await upsertSimpleFact(c, t.id, { field: 'listing_work_type', value: listing.value, display: WORK_TYPE_LABEL[listing.value.workType], method: 'listing', rank: 2, confidence: listing.value.confidence });
   }
   return 'continue';
@@ -177,7 +191,7 @@ async function readFreeFormWithBudget(tenderId: string, documentId: string, sect
   const s = await getSettings(c);
   const ai = svc().ai;
   const hash = inputHash({ sections, promptVersion: ai.promptVersion });
-  const spent = (await one<{ total: number }>(c, `select coalesce(sum(cost_paise),0)::bigint as total from ai_calls where created_at > now() - interval '1 day'`))!.total;
+  const spent = await aiSpentTodayPaise(c);
   // Spending cap: pause AI reading at 100% but keep collecting with title rules and basic alerts.
   const useFallback = ai.provider === 'deterministic' || s.ai.paused || spent >= s.ai.dailyCapPaise;
   const reader = useFallback ? svc().fallbackAi : ai;
@@ -324,7 +338,7 @@ export async function assessTender(tenderId: string, opts: { preliminary?: boole
     const profile = await currentProfile(c);
     const facts = await currentFacts(c, tenderId);
     const now = new Date();
-    const title = (facts.get('title_rule')?.value as ReturnType<typeof classifyTitle>) ?? classifyTitle(t.title, rules);
+    const title = (facts.get('title_rule')?.value as ReturnType<typeof classifyTitle>) ?? classifyTitle(t.title_en ? `${t.title} ${t.title_en}` : t.title, rules);
     const person = facts.get('work_type')?.method === 'person' ? (facts.get('work_type')!.value as WorkType) : null;
     const decision = person
       ? { status: isScorable(person) ? ('score' as const) : ('reject' as const), judgement: { workType: person, confidence: 1, reason: 'Set by a reviewer', method: 'person' as const }, why: 'Reviewer decision' }

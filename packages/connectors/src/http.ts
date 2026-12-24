@@ -11,6 +11,8 @@ export interface RawPage {
   contentType: string;
   body: Buffer;
   hash: string;
+  /** The portal's own clock, from its Date header (EC-24). */
+  serverDate?: Date | null;
 }
 
 export class PortalBlockedError extends Error {
@@ -138,10 +140,16 @@ export class PoliteClient {
       if (len > p.maxBytes) throw new Error(`File larger than ${p.maxBytes} bytes`);
       const body = Buffer.from(await res.arrayBuffer());
       if (body.length > p.maxBytes) throw new Error(`File larger than ${p.maxBytes} bytes`);
-      return { url: url.toString(), status: res.status, fetchedAt: new Date(), contentType: res.headers.get('content-type') ?? '', body, hash: createHash('sha256').update(body).digest('hex') };
+      return { url: url.toString(), status: res.status, fetchedAt: new Date(), contentType: res.headers.get('content-type') ?? '', serverDate: parseHttpDate(res.headers.get('date')), body, hash: createHash('sha256').update(body).digest('hex') };
     }
     throw new Error('Too many redirects');
   }
 }
 
 export class TransientError extends Error {}
+
+function parseHttpDate(v: string | null): Date | null {
+  if (!v) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
