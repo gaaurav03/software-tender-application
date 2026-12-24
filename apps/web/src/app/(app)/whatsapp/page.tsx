@@ -125,7 +125,7 @@ export default function WhatsAppPage() {
                     <div className="rounded-lg rounded-tl-none bg-white px-2.5 pb-1 pt-1.5 text-[13.5px] leading-[1.4] text-[#111b21] shadow-[0_1px_0.5px_rgb(11_20_26/0.13)]">
                       <WaText text={x.m.body.text} />
                       <div className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] text-[#667781]">
-                        {x.m.type.replace(/_/g, ' ')} · {formatISTTime(x.m.sent_at ?? x.m.created_at)}
+                        {messageTypeLabel(x.m.type)} · {formatISTTime(x.m.sent_at ?? x.m.created_at)}
                         <span className={STATE_TICK[x.m.state]?.className}>{STATE_TICK[x.m.state]?.label ?? x.m.state}</span>
                       </div>
                     </div>
@@ -176,7 +176,7 @@ export default function WhatsAppPage() {
               <ul className="scrollbar-thin max-h-[420px] divide-y divide-line overflow-y-auto">
                 {emails.map((m) => (
                   <li key={m.id} className="px-5 py-3">
-                    <div className="flex items-center justify-between gap-2"><p className="truncate text-[13px] font-medium">{m.body.subject ?? m.type.replace(/_/g, ' ')}</p><Badge tone={m.state === 'delivered' ? 'ok' : 'neutral'}>{m.state}</Badge></div>
+                    <div className="flex items-center justify-between gap-2"><p className="truncate text-[13px] font-medium">{m.body.subject ?? messageTypeLabel(m.type)}</p><Badge tone={m.state === 'delivered' ? 'ok' : 'neutral'}>{m.state}</Badge></div>
                     <p className="mt-1 line-clamp-3 whitespace-pre-line text-[12.5px] text-muted">{m.body.text.replace(/\*/g, '')}</p>
                     <p className="mt-1 text-[11.5px] text-faint">{formatIST(m.created_at)}{m.tender_id && <> · <Link className="text-brand hover:underline" href={`/tenders/${m.tender_id}`}>tender</Link></>}</p>
                   </li>
@@ -188,4 +188,16 @@ export default function WhatsAppPage() {
       </div>
     </>
   );
+}
+
+const TYPE_LABEL: Record<string, string> = {
+  new_tender: 'new tender', alert_update: 'update', import_summary: 'import summary', summary_item: 'summary', digest: 'digest',
+  assignment: 'assignment', manual_reminder: 'reminder', date_changed: 'date changed', date_changed_skipped: 'date changed',
+  cancelled: 'cancelled', source_failure: 'source failure', reply: 'reply', opt_out: 'opt-out',
+};
+/** "reminder:closing_soon" → "reminder · closing soon". */
+function messageTypeLabel(type: string) {
+  const [kind, sub] = type.split(':');
+  const base = TYPE_LABEL[kind!] ?? kind!.replace(/_/g, ' ');
+  return sub ? `${base} · ${sub.replace(/_/g, ' ')}` : base;
 }
