@@ -1,0 +1,8 @@
+{
+  "name": "@tf/fake-gem",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "dependencies": {"pdf-lib":"^1.17.1"}
+}
