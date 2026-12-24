@@ -27,6 +27,8 @@
     "dev:web": "npm run dev -w apps/web",
     "dev": "npm run build && concurrently -k -n build,gem,api,worker,web -c gray,magenta,blue,yellow,green \"npm:build:watch\" \"npm:dev:fake-gem\" \"npm:dev:api\" \"npm:dev:worker\" \"npm:dev:web\"",
     "drill": "node packages/core/dist/drills.js",
+    "backup": "node scripts/backup.mjs backup",
+    "backup:restore-drill": "node scripts/backup.mjs restore-drill",
     "journey": "node scripts/journey.mjs",
     "demo:reset": "node scripts/demo-reset.mjs"
   },

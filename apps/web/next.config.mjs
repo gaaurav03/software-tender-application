@@ -2,6 +2,8 @@
 const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4300';
 
 const nextConfig = {
+  // A second dashboard (the backup restore drill) runs beside the first with its own build folder.
+  distDir: process.env.NEXT_DIST_DIR ?? '.next',
   reactStrictMode: true,
   poweredByHeader: false,
   devIndicators: false,

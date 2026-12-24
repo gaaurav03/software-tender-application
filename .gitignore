@@ -6,3 +6,4 @@ var/
 .env
 coverage
 .jev/
+.next-*
