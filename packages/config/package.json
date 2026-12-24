@@ -1,0 +1,11 @@
+{
+  "name": "@tf/config",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "dependencies": {
+    "@tf/domain": "*",
+    "zod": "^3.24.1"
+  }
+}

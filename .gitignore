@@ -1,0 +1,8 @@
+node_modules
+dist
+*.tsbuildinfo
+.next
+var/
+.env
+coverage
+.jev/
