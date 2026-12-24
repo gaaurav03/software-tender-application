@@ -8,6 +8,7 @@ import { Icon } from '@/components/icons';
 import { useCan } from '@/components/session';
 import { Badge, Button, Card, CardHeader, cx, EmptyState, ErrorState, LoadingRows, Notice, PageHeader, Segmented, Tabs, useAction } from '@/components/ui';
 import { api, useApi } from '@/lib/api';
+import { Kpi, RecallTab, TargetsTab } from './targets';
 
 type Outcome = 'correct_alert' | 'false_alert' | 'missed' | 'correct_reject' | 'in_review';
 interface Cause {
@@ -26,7 +27,7 @@ interface Reports {
   accuracy: { week: string; alerts: number; withFeedback: number; relevant: number; precision: number | null; reviewItems: number; missedAdded: number }[];
 }
 
-const TABS = ['feedback', 'sources', 'outcomes', 'accuracy'] as const;
+const TABS = ['targets', 'recall', 'feedback', 'sources', 'outcomes', 'accuracy'] as const;
 type Tab = (typeof TABS)[number];
 const PERIODS = ['7', '30', '90'] as const;
 const PRECISION_TARGET = 0.8; // PRD §1: at least 80% of instant alerts are marked relevant
@@ -46,14 +47,15 @@ function Reports() {
   const search = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const tab: Tab = (TABS as readonly string[]).includes(search.get('tab') ?? '') ? (search.get('tab') as Tab) : 'feedback';
+  const tab: Tab = (TABS as readonly string[]).includes(search.get('tab') ?? '') ? (search.get('tab') as Tab) : 'targets';
+  const ownData = tab === 'targets' || tab === 'recall'; // these two load their own data
   const period = (PERIODS as readonly string[]).includes(search.get('days') ?? '') ? (search.get('days') as (typeof PERIODS)[number]) : null;
   const set = (key: 'tab' | 'days', value: string | null) => {
     const p = new URLSearchParams(search.toString());
     if (value) p.set(key, value); else p.delete(key);
     router.replace(`${pathname}${p.size ? `?${p}` : ''}`, { scroll: false });
   };
-  const d = useApi<Reports>(`/reports${period ? `?days=${period}` : ''}`);
+  const d = useApi<Reports>(ownData ? null : `/reports${period ? `?days=${period}` : ''}`);
   const isAdmin = useCan('admin');
   const { busy, run } = useAction();
 
@@ -61,7 +63,7 @@ function Reports() {
     <>
       <PageHeader
         title="Reports"
-        description="Which sources produce useful tenders, why tenders are skipped, how bids end, and whether the matching is getting better. Computed from stored records each time you open it."
+        description="Whether the PRD's targets are met, which sources produce useful tenders, why tenders are skipped, how bids end, and whether the matching is getting better. Computed from stored records each time you open it."
         actions={isAdmin && tab === 'feedback' ? (
           <Button icon="send" loading={busy === 'send'} onClick={() => void run('send', () => api('/reports/feedback-review/send', { method: 'POST' }), 'Feedback review sent to admins').catch(() => undefined)}>
             Send review now
@@ -71,14 +73,16 @@ function Reports() {
       <div className="mb-4 flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between">
         {/* min-w-0 lets the tab strip scroll on a phone instead of widening the page. */}
         <div className="min-w-0">
-        <Tabs value={tab} onChange={(t) => set('tab', t === 'feedback' ? null : t)} tabs={[
+        <Tabs value={tab} onChange={(t) => set('tab', t === 'targets' ? null : t)} tabs={[
+          { value: 'targets', label: 'Targets' },
+          { value: 'recall', label: 'Recall sample' },
           { value: 'feedback', label: 'Feedback review' },
           { value: 'sources', label: 'Sources' },
           { value: 'outcomes', label: 'Skips and results' },
           { value: 'accuracy', label: 'Accuracy over time' },
         ]} />
         </div>
-        {tab !== 'accuracy' && (
+        {tab !== 'accuracy' && !ownData && (
           <Segmented
             label="Period"
             value={period ?? (tab === 'feedback' ? '7' : '30')}
@@ -88,9 +92,11 @@ function Reports() {
         )}
       </div>
 
-      {d.error && !d.data && <Card><ErrorState error={d.error} onRetry={d.reload} /></Card>}
-      {d.loading && !d.data && <Card><LoadingRows rows={6} /></Card>}
-      {d.data && (
+      {tab === 'targets' && <TargetsTab onOpenRecall={() => set('tab', 'recall')} />}
+      {tab === 'recall' && <RecallTab />}
+      {!ownData && d.error && !d.data && <Card><ErrorState error={d.error} onRetry={d.reload} /></Card>}
+      {!ownData && d.loading && !d.data && <Card><LoadingRows rows={6} /></Card>}
+      {!ownData && d.data && (
         <div className={cx('transition-opacity', d.loading && 'opacity-60')}>
           {tab === 'feedback' && <FeedbackTab r={d.data.feedback} />}
           {tab === 'sources' && <SourcesTab rows={d.data.sources} days={d.data.days} />}
@@ -103,16 +109,6 @@ function Reports() {
 }
 
 // ---------- shared pieces ----------
-
-function Kpi({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: 'ok' | 'bad' | 'warn' }) {
-  return (
-    <div className="rounded-xl border border-line bg-surface px-4 py-3.5">
-      <p className="text-[12px] font-medium text-muted">{label}</p>
-      <p className={cx('mt-1 font-semibold tabular-nums tracking-tight text-[22px]', tone === 'bad' ? 'text-bad' : tone === 'warn' ? 'text-warn' : tone === 'ok' ? 'text-ok' : 'text-ink')}>{value}</p>
-      {sub && <p className="mt-0.5 text-[12px] text-muted">{sub}</p>}
-    </div>
-  );
-}
 
 /** One ratio against its whole on a same-hue track, with an optional target tick. The figure is printed beside it. */
 function Meter({ value, max, target, label }: { value: number; max: number; target?: number; label: string }) {

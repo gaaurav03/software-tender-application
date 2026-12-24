@@ -2,8 +2,8 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Res } fr
 import type { Response } from 'express';
 import { z } from 'zod';
 import {
-  accuracyReport, aiSpentTodayPaise, boss, currentProfile, currentRules, deactivateUser, DomainError, feedbackReview, getSettings, JOBS, previewRules, resultsReport, saveRules,
-  sendDigest, sendWeeklyFeedbackReview, setSetting, skipReasonsReport, sourcesReport,
+  accuracyReport, aiSpentTodayPaise, boss, closeRecallSample, createRecallSample, currentProfile, currentRules, deactivateUser, DomainError, feedbackReview, getSettings, JOBS, previewRules, resultsReport, saveRules,
+  getRecallSample, labelRecallItem, sendDigest, sendWeeklyFeedbackReview, setSetting, skipReasonsReport, sourcesReport, targetsReport,
   type Settings,
 } from '@tf/core';
 import { audit, db, one, q, tx } from '@tf/db';
@@ -281,6 +281,44 @@ export class AdminController {
       accuracyReport(8),
     ]);
     return { days, feedback, sources, skips, results, accuracy };
+  }
+
+  /** PRD §1 targets, measured the way the PRD says, and the §12 monitoring list. */
+  @Get('reports/targets')
+  @MinRole('reviewer')
+  async targets() {
+    return targetsReport(7);
+  }
+
+  /** The weekly recall sample: up to 200 raw listings, labelled blind (PRD §1, §13). */
+  @Get('reports/recall-sample')
+  @MinRole('reviewer')
+  async recallSample(@Query('id') id?: string) {
+    return { sample: await getRecallSample(id ? Number(id) : undefined) };
+  }
+
+  @Post('reports/recall-sample')
+  @MinRole('reviewer')
+  async startRecallSample(@CurrentUser() user: SessionUser) {
+    const id = await createRecallSample(user.id);
+    await audit(db(), { userId: user.id, action: 'recall_sample.create', recordType: 'recall_sample', recordId: String(id) });
+    return { sample: await getRecallSample(id) };
+  }
+
+  @Post('reports/recall-sample/:id/label')
+  @MinRole('reviewer')
+  async labelRecall(@Param('id') id: string, @Body() body: unknown, @CurrentUser() user: SessionUser) {
+    const b = parse(z.object({ tenderId: z.string().uuid(), software: z.boolean() }), body);
+    if (!(await labelRecallItem(Number(id), b.tenderId, b.software, user.id))) throw new DomainError('NOT_FOUND', 'That listing is not in an open sample', 404);
+    return { ok: true };
+  }
+
+  @Post('reports/recall-sample/:id/close')
+  @MinRole('reviewer')
+  async closeRecall(@Param('id') id: string, @CurrentUser() user: SessionUser) {
+    if (!(await closeRecallSample(Number(id), user.id))) throw new DomainError('NOT_FOUND', 'That sample is not open', 404);
+    await audit(db(), { userId: user.id, action: 'recall_sample.close', recordType: 'recall_sample', recordId: id });
+    return { sample: await getRecallSample(Number(id)) };
   }
 
   @Post('reports/feedback-review/send')

@@ -252,7 +252,9 @@ export async function saveListing(sourceId: string, l: ListedTender, opts: { qui
       [
         l.tenderNumber, numberNorm, listing.title, l.buyer, buyerNorm, l.department, l.state, l.bidType, l.startAt, l.closingAt, l.closingTimeStated,
         portalStatus, l.isReverseAuction, isLimited, parent?.id ?? null, l.isReverseAuction ? 'reverse_auction' : null, l.url, quiet,
-        JSON.stringify({ listedTitle: l.title, ministry: l.ministry, office: l.office, quantity: l.quantity, ...(l.isReverseAuction && !parent ? { missedOriginal: true } : {}) }),
+        // foundInImport: published before the system was looking (first import or catch-up). Discovery and
+        // alert delays are measured only on tenders found by normal checks.
+        JSON.stringify({ listedTitle: l.title, ministry: l.ministry, office: l.office, quantity: l.quantity, ...(opts.quiet ? { foundInImport: true } : {}), ...(l.isReverseAuction && !parent ? { missedOriginal: true } : {}) }),
         l.isReverseAuction ? 'assessed' : 'listed',
       ],
     ))!;
