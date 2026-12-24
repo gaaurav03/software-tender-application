@@ -11,6 +11,7 @@ import { api, useApi } from '@/lib/api';
 import type { TenderDetail } from '@/lib/types';
 import { DecisionPanel } from './actions';
 import { EvidenceViewer, type EvidenceTarget } from './evidence';
+import { MergedBanner, SameTenderCard } from './joins';
 import { ActivityPanel, ChecklistPanel, DocumentsPanel, EligibilityTable, FactsPanel, ScoreBreakdown } from './sections';
 
 type Tab = 'overview' | 'facts' | 'documents' | 'checklist' | 'activity';
@@ -37,6 +38,7 @@ export default function TenderPage({ params }: { params: Promise<{ id: string }>
   const checklistOpen = d.data.checklist.filter((i) => i.required && i.state === 'todo').length;
   const primarySource = d.data.sightings[0];
   const listed = (t.flags?.listedTitle as string | undefined) ?? null;
+  const mergedInto = d.data.joined.find((j) => j.direction === 'merged_into');
 
   return (
     <>
@@ -77,7 +79,8 @@ export default function TenderPage({ params }: { params: Promise<{ id: string }>
           <KeyFact label="Estimated value"><span className="text-[17px] font-semibold"><Money paise={t.value_paise} /></span>{t.value_text && <div className="truncate text-[12px] text-muted" title={t.value_text}>“{t.value_text}”</div>}</KeyFact>
           <KeyFact label="Deposit (EMD)"><span className="text-[17px] font-semibold"><Money paise={t.deposit_paise} /></span></KeyFact>
           <KeyFact label="Source">
-            <span className="text-[13.5px] font-medium">{primarySource?.source_name ?? 'Unknown'}</span>
+            <span className="text-[13.5px] font-medium">{primarySource ? primarySource.source_name : mergedInto ? `Moved to ${mergedInto.tender_number}` : 'Unknown'}</span>
+            {primarySource?.label && <div className="truncate text-[12px] text-muted" title={primarySource.label}>{primarySource.label}</div>}
             {t.portal_url ? (
               <a href={t.portal_url} target="_blank" rel="noopener noreferrer" className="mt-0.5 flex items-center gap-1 text-[12.5px] font-medium text-brand hover:underline">Open on portal<Icon name="external" size={12} /></a>
             ) : <div className="text-[12px] text-muted">{t.added_by_name ? `Added by ${t.added_by_name}` : ''}</div>}
@@ -88,6 +91,7 @@ export default function TenderPage({ params }: { params: Promise<{ id: string }>
         </div>
       </Card>
 
+      <MergedBanner d={d.data} onChanged={d.reload} />
       {d.data.reviews.length > 0 && (
         <Notice tone="warn" icon="inbox" className="mb-5" title="In the review queue" action={<Link href="/review" className="text-[13px] font-medium underline">Open queue</Link>}>
           {d.data.reviews.map((r) => ({ unsure_work_type: 'Work type is unsure', unreadable_document: 'A document could not be read', conflict: 'Two official sources disagree', possible_duplicate: 'Possible duplicate of another tender', needs_checking: 'Key facts need checking' }[r.kind] ?? r.kind)).join(' · ')}
@@ -137,9 +141,16 @@ export default function TenderPage({ params }: { params: Promise<{ id: string }>
         <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
           <Card>
             <CardHeader title="Decision" icon="flag" />
-            <div className="p-4"><DecisionPanel d={d.data} onChanged={d.reload} /></div>
+            <div className="p-4">
+              {mergedInto ? (
+                <p className="text-[13px] text-muted">Decide on <Link href={`/tenders/${mergedInto.id}`} className="font-medium text-brand hover:underline">{mergedInto.tender_number}</Link>, the tender this was joined into.</p>
+              ) : (
+                <DecisionPanel d={d.data} onChanged={d.reload} />
+              )}
+            </div>
           </Card>
           <SideTools d={d.data} onChanged={d.reload} />
+          <SameTenderCard d={d.data} onChanged={d.reload} />
         </aside>
       </div>
 
@@ -234,7 +245,7 @@ function SideTools({ d, onChanged }: { d: TenderDetail; onChanged: () => void })
         <ul className="divide-y divide-line text-[13px]">
           {d.sightings.map((s) => (
             <li key={`${s.source_id}:${s.source_ref}`} className="px-4 py-2.5">
-              <p className="font-medium">{s.source_name}</p>
+              <p className="font-medium">{s.source_name}{s.label ? <span className="font-normal text-muted"> · {s.label}</span> : null}</p>
               <p className="text-[12px] text-muted">First seen {formatIST(s.first_seen_at)}</p>
               {s.url && <a href={s.url} target="_blank" rel="noopener noreferrer" className="text-[12px] font-medium text-brand hover:underline">Portal page</a>}
             </li>

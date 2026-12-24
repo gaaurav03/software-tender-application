@@ -127,8 +127,8 @@ export async function tenderDetail(id: string, user: SessionUser) {
     [id],
   );
   if (!t) return null;
-  const [sightings, assessment, facts, documents, checklist, comments, versions, decisions, reminders, reviews, followers, related, messages, feedback] = await Promise.all([
-    q(c, `select s.source_id, so.name as source_name, s.source_ref, s.url, s.first_seen_at, s.last_seen_at from tender_sightings s join sources so on so.id = s.source_id where s.tender_id = $1 order by s.first_seen_at`, [id]),
+  const [sightings, assessment, facts, documents, checklist, comments, versions, decisions, reminders, reviews, followers, related, messages, feedback, joined] = await Promise.all([
+    q(c, `select s.source_id, so.name as source_name, s.last_listing ->> 'source' as label, s.source_ref, s.url, s.first_seen_at, s.last_seen_at from tender_sightings s join sources so on so.id = s.source_id where s.tender_id = $1 order by s.first_seen_at`, [id]),
     t.latest_assessment_id ? one(c, 'select * from assessments where id = $1', [t.latest_assessment_id]) : null,
     q(c, `select f.id, f.field, f.value, f.display, f.page, f.quote, f.confidence, f.method, f.certainty, f.source_rank, f.flags, f.needs_reconfirmation,
             f.correction_reason, f.created_at, f.document_id, d.file_name, cu.name as corrected_by_name,
@@ -147,13 +147,17 @@ export async function tenderDetail(id: string, user: SessionUser) {
     q(c, `select id, tender_number, title, relation, team_status from tenders where (id = $2 or parent_tender_id = $1) and id <> $1`, [id, t.parent_tender_id]),
     q(c, `select m.type, m.channel, m.state, m.created_at, u.name as recipient from messages m left join users u on u.id = m.recipient_id where m.tender_id = $1 order by m.created_at desc limit 30`, [id]),
     q(c, `select fb.relevant, fb.reason, fb.created_at, u.name as user_name from feedback fb left join users u on u.id = fb.user_id where fb.tender_id = $1 order by fb.created_at desc`, [id]),
+    // Both directions of a join: tenders merged into this one, and the one this was merged into.
+    q(c, `select id, tender_number, title, buyer, team_status, 'merged_here' as direction from tenders where flags ->> 'mergedInto' = $1
+          union all
+          select o.id, o.tender_number, o.title, o.buyer, o.team_status, 'merged_into' from tenders o where o.id::text = (select flags ->> 'mergedInto' from tenders where id::text = $1)`, [id]),
   ]);
   const openRequired = (checklist as { required: boolean; state: string }[]).filter((x) => x.required && x.state === 'todo').length;
   const actions = availableActions({
     from: t.team_status, actor: { role: user.role as Role }, channel: 'dashboard', assigneeId: t.assignee_id, openRequiredItems: openRequired,
     closingAt: t.closing_at, portalStatus: t.portal_status as never, now: new Date(),
   });
-  return { tender: t, sightings, assessment, facts, documents, checklist, comments, versions, decisions, reminders, reviews, followers, related, messages, feedback, actions };
+  return { tender: t, sightings, assessment, facts, documents, checklist, comments, versions, decisions, reminders, reviews, followers, related, messages, feedback, joined, actions };
 }
 
 // ---------- home ----------

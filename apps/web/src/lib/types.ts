@@ -69,7 +69,7 @@ export interface TenderDetail {
     portal_url: string | null; submission_ref: string | null; submitted_at: string | null; work_type_confidence: number | null;
     flags: Record<string, unknown>; parent_tender_id: string | null; relation: string | null; added_by_name: string | null; last_checked_at: string | null;
   };
-  sightings: { source_id: string; source_name: string; source_ref: string; url: string | null; first_seen_at: string; last_seen_at: string }[];
+  sightings: { source_id: string; source_name: string; label: string | null; source_ref: string; url: string | null; first_seen_at: string; last_seen_at: string }[];
   assessment: null | {
     id: string; created_at: string; tender_version: number; profile_version: number; rules_version: number; work_type: WorkType; work_type_confidence: number | null;
     work_type_status: 'score' | 'reject' | 'review'; total: number | null; points_before_time_left: number | null; alert_level: AlertLevel;
@@ -88,6 +88,7 @@ export interface TenderDetail {
   related: { id: string; tender_number: string; title: string; relation: string | null; team_status: TeamStatus }[];
   messages: { type: string; channel: string; state: string; created_at: string; recipient: string | null }[];
   feedback: { relevant: boolean; reason: string | null; created_at: string; user_name: string | null }[];
+  joined: { id: string; tender_number: string; title: string; buyer: string; team_status: TeamStatus; direction: 'merged_here' | 'merged_into' }[];
   actions: { to: TeamStatus; allowed: boolean; code?: string; message?: string }[];
 }
 

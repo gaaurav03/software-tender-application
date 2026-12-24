@@ -32,6 +32,8 @@ export async function changeTeamStatus(actor: Actor | 'system', ch: StatusChange
   return tx(async (c) => {
     const t = await getTender(c, ch.tenderId, true);
     if (!t) throw new DomainError('NOT_FOUND', 'Tender not found', 404);
+    // A joined tender is kept for history only; decisions happen on the tender it was joined into.
+    if (t.flags?.mergedInto && actor !== 'system') throw new DomainError('JOINED', 'This tender was joined into another. Decide on that one.', 422);
     if (ch.expectedVersion !== undefined && ch.expectedVersion !== t.version) {
       const latest = await one<{ to_status: string; name: string | null; created_at: Date }>(c, `select d.to_status, u.name, d.created_at from decisions d left join users u on u.id = d.user_id where d.tender_id = $1 order by d.created_at desc limit 1`, [t.id]);
       throw new DomainError('VERSION_CONFLICT', 'This tender changed since you opened it', 409, { currentVersion: t.version, teamStatus: t.team_status, lastDecision: latest });

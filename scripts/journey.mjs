@@ -33,6 +33,8 @@ async function session(email) {
     const text = await res.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* csv or empty */ }
+    // A server error is never an expected outcome: stop with the request id so the log can be found.
+    if (res.status >= 500) throw new Error(`${method} ${path} returned ${res.status}: ${text.slice(0, 300)}`);
     return { status: res.status, body: json, text };
   };
   return {
@@ -215,6 +217,57 @@ async function main() {
   } else {
     console.log('  (no New tender left to try the skip path on)');
   }
+
+  console.log('\n10. Join and split a duplicate from another portal');
+  const dup = new FormData();
+  dup.set('title', `Citizen grievance portal and mobile application development (journey ${stamp})`);
+  dup.set('buyer', buyer);
+  dup.set('closingAt', ddmmyyyy(new Date(Date.now() + 21 * 86_400_000)));
+  dup.set('sourceLabel', 'Tender alert email');
+  dup.set('force', 'true');
+  r = await neha.form('/tenders', dup);
+  ok(r.status === 201, 'the same tender, seen in an alert email, is added separately', r.body);
+  const dupId = r.body.id;
+  for (let i = 0; i < 30; i++) {
+    const x = (await vikram.get(`/tenders/${dupId}`)).body;
+    if (x.assessment) break;
+    await sleep(1000);
+  }
+  let dd = (await vikram.get(`/tenders/${dupId}`)).body;
+  r = await vikram.post(`/tenders/${dupId}/status`, { to: 'interested', expectedVersion: dd.tender.version });
+  ok(r.status === 201, 'the duplicate is marked Interested (so it has closing reminders)', r.body);
+  dd = (await vikram.get(`/tenders/${dupId}`)).body;
+  ok(dd.reminders.length > 0, `duplicate has ${dd.reminders.length} pending reminders`);
+
+  r = await neha.post(`/tenders/${tid}/join`, { mergeId: dupId });
+  ok(r.status === 403, 'a member cannot join tenders (403)', r.body);
+  r = await vikram.post(`/tenders/${tid}/join`, { mergeId: tid });
+  ok(r.status === 422, 'a tender cannot be joined to itself (422)', r.body);
+  r = await vikram.post(`/tenders/${tid}/join`, { mergeId: dupId });
+  ok(r.status === 201, 'reviewer joins the duplicate into the first tender', r.body);
+
+  d = (await vikram.get(`/tenders/${tid}`)).body;
+  dd = (await vikram.get(`/tenders/${dupId}`)).body;
+  ok(d.joined.some((j) => j.id === dupId && j.direction === 'merged_here'), 'kept tender lists the joined one');
+  ok(d.sightings.length === 2, 'kept tender now has both sightings (hand + alert email)', d.sightings);
+  ok(dd.joined.some((j) => j.id === tid && j.direction === 'merged_into'), 'joined tender points at the kept one');
+  ok(dd.reminders.length === 0, 'joined tender has no pending reminders left', dd.reminders);
+  ok(dd.versions[0].reason === 'merge', 'the join is in its change history');
+  r = await vikram.post(`/tenders/${dupId}/status`, { to: 'skipped', expectedVersion: dd.tender.version, reasonCode: 'too_small' });
+  ok(r.status === 422 && r.body.code === 'JOINED', 'status changes on the joined copy are refused (422)', r.body);
+  const listed = (await vikram.get(`/tenders?view=all&q=${encodeURIComponent(stamp)}&limit=20`)).body.items.map((x) => x.id);
+  ok(listed.includes(tid) && !listed.includes(dupId), 'the joined copy is hidden from the tenders list');
+  r = await vikram.post(`/tenders/${tid}/join`, { mergeId: dupId });
+  ok(r.status === 422, 'joining it a second time is refused', r.body);
+
+  r = await vikram.post(`/tenders/${dupId}/split`);
+  ok(r.status === 201, 'reviewer splits them again', r.body);
+  d = (await vikram.get(`/tenders/${tid}`)).body;
+  dd = (await vikram.get(`/tenders/${dupId}`)).body;
+  ok(d.sightings.length === 1 && dd.sightings.length === 1, 'each tender has its own sighting back');
+  ok(dd.joined.length === 0 && d.joined.length === 0, 'no join links remain');
+  ok(dd.reminders.length > 0, `split restores its reminders (${dd.reminders.length} pending)`);
+  ok(dd.tender.team_status === 'interested', 'and its team status is untouched');
 
   console.log(`\nJourney passed: ${passed} checks.\nOpen http://localhost:3000/tenders/${tid} to see it.`);
 }
