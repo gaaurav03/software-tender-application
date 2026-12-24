@@ -16,6 +16,7 @@
     "typecheck": "npm run build && npm run typecheck -w apps/web",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:integration": "vitest run -c vitest.integration.config.mts",
     "db:up": "docker compose up -d postgres",
     "db:migrate": "node packages/db/dist/migrate.js",
     "db:seed": "node packages/core/dist/seed.js",
