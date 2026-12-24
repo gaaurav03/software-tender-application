@@ -172,3 +172,36 @@ export async function queueKeywordBatches() {
     await enqueue(null, JOBS.sourceCheck, { sourceId: 'gem', checkType: 'keyword', keywordBatch: terms.slice(i, i + 8) }, { priority: 0, singletonKey: `kw:${i}:${new Date().toISOString().slice(0, 15)}` });
   }
 }
+
+/**
+ * Every minute: queue a fast check for each active portal whose own interval has passed. Intervals live in
+ * the sources table (GeM and busy NIC feeds 5 minutes, Gujarat 15), never in code. Demo schedules run
+ * five times faster. The fast check always goes first: higher priority than keyword batches.
+ */
+export async function queueDueFastChecks(demo: boolean): Promise<string[]> {
+  const rows = await q<{ id: string; minutes: number; last: Date | null }>(
+    db(),
+    `select s.id, coalesce((s.check_intervals->>'fast')::int, 5) as minutes,
+            (select max(r.started_at) from source_runs r where r.source_id = s.id and r.status <> 'skipped' and r.check_type in ('fast','catchup','manual')) as last
+       from sources s where s.status = 'active' and s.type = 'portal'`,
+  );
+  const queued: string[] = [];
+  for (const r of rows) {
+    if (!svc().sources[r.id]) continue;
+    const every = demo ? Math.max(1, Math.round(r.minutes / 5)) : r.minutes;
+    // A little slack so a run that started a few seconds late still counts for this slot.
+    if (r.last && Date.now() - r.last.getTime() < every * 60_000 - 20_000) continue;
+    await enqueue(null, JOBS.sourceCheck, { sourceId: r.id, checkType: 'fast' }, { priority: 10, singletonKey: `check:${r.id}:fast`, singletonSeconds: 50 });
+    queued.push(r.id);
+  }
+  return queued;
+}
+
+/** 1:00 AM: reread every active full-list portal (feeds have nothing more to reread). */
+export async function queueNightlyChecks() {
+  const rows = await q<{ id: string }>(db(), `select id from sources where status = 'active' and type = 'portal'`);
+  for (const r of rows) {
+    if (svc().sources[r.id]?.listing !== 'paged') continue;
+    await enqueue(null, JOBS.sourceCheck, { sourceId: r.id, checkType: 'nightly' }, { priority: 0, singletonKey: `check:${r.id}:nightly`, singletonSeconds: 3600 });
+  }
+}

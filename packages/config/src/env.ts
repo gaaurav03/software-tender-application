@@ -15,6 +15,9 @@ const Env = z.object({
   /** Comma-separated host names documents may be downloaded from. */
   APPROVED_DOCUMENT_HOSTS: z.string().default('localhost,127.0.0.1,bidplus.gem.gov.in'),
   GEM_BASE_URL: z.string().default('http://localhost:4100'),
+  // Phase 2 portals. Like GEM_BASE_URL, these point at the local sample server until each portal's policy review.
+  MAHATENDERS_BASE_URL: z.string().default('http://localhost:4100/nic/mahatenders'),
+  NPROCURE_BASE_URL: z.string().default('http://localhost:4100/nprocure'),
   CONTACT_EMAIL: z.string().default('tenders-bot@example.com'),
   /** Set true only after a policy review allows automated reading of a private-network host (the fake GeM server). */
   ALLOW_PRIVATE_HOSTS: flag(true),

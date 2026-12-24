@@ -2,8 +2,10 @@ import type { RawPage } from './http';
 
 /** The connector contract from PRD §12. Portal-specific details stay inside each connector's folder. */
 
+export type CheckType = 'fast' | 'keyword' | 'nightly' | 'catchup' | 'manual';
+
 export interface PageRequest {
-  checkType: 'fast' | 'keyword' | 'nightly' | 'catchup' | 'manual';
+  checkType: CheckType;
   page: number;
   bidType?: 'service' | 'product' | 'custom' | 'boq' | null;
   keyword?: string | null;
@@ -34,6 +36,8 @@ export interface ListedTender {
   url: string; // the portal page for people
   documentUrl: string | null;
   changeNoticeUrls: string[];
+  /** Some lists show an estimated value (Gujarat nProcure). Saved as evidence; a document value outranks it. */
+  listedValue?: { paise: number; text: string } | null;
 }
 
 export interface ParseResult {
@@ -41,6 +45,11 @@ export interface ParseResult {
   rejectedRows: { reason: string; raw: string }[];
   portalTotal: number | null;
   nextPage: PageRequest | null;
+  /**
+   * For a feed: the rows of the rolling "latest" list that the gap check compares. A home page's change
+   * notice list rolls over on its own, so a notice seen in both checks does not mean the tender list overlapped.
+   */
+  feedRefs?: string[];
 }
 
 export interface TenderDetail {
@@ -54,6 +63,13 @@ export type HealthResult = { ok: true } | { ok: false; problem: HealthProblem; m
 
 export interface TenderSource {
   readonly id: string;
+  /**
+   * 'paged': a full list, read until the stop rule. 'feed': a short public list (a NIC home page shows the
+   * latest 10) that can be replaced between checks; two checks with no rows in common record a possible gap.
+   */
+  readonly listing: 'paged' | 'feed';
+  /** The pages to start from for one check. Search terms come from the rules; portals without search ignore them. */
+  planRequests(checkType: CheckType, searchTerms: string[]): PageRequest[];
   fetchPage(request: PageRequest): Promise<RawPage>;
   parsePage(page: RawPage, request: PageRequest): ParseResult; // no network, easy to test
   fetchDetail(ref: TenderRef): Promise<RawPage>;

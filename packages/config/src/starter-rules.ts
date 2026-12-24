@@ -35,7 +35,14 @@ export const STARTER_RULES: RulesConfig = {
     hardware: ['UPS', 'battery', 'desktop', 'laptop', 'printer', 'toner', 'server supply', 'switch', 'router', 'CCTV', 'cabling', 'biometric device', 'projector', 'autoclave'],
     resale: ['antivirus', 'licence renewal', 'subscription renewal', 'office suite', 'operating system licence'],
     otherServices: ['data entry', 'scanning', 'printing', 'photocopy', 'manpower', 'housekeeping', 'security guard', 'social media', 'event management', 'warehousing'],
+    // Not in the PRD's starter list (§15), added after state portals: most of their listings are works
+    // and goods. Tune with the labelled set like every other term.
+    worksAndGoods: [
+      'construction of', 'civil work', 'civil works', 'road', 'bridge', 'drainage', 'building repair', 'repair of building', 'painting work',
+      'plumbing', 'electrical work', 'electrical works', 'medicines', 'drugs', 'chemicals', 'furniture', 'hiring of vehicle', 'vehicle hiring', 'catering', 'lift', 'elevator',
+    ],
     genericTitles: ['Custom Bid for Services', 'Custom Bid for Products', 'BOQ Bid'],
+    softwareContext: ['software', 'application', 'applications', 'portal', 'website', 'web site', 'ERP', 'module', 'modules', 'database', 'mobile app', 'information system', 'management system', 'e-governance', 'MIS', 'HRMS', 'LMS', 'online system'],
   },
   scope: {
     custom_build: ['design and development', 'develop', 'development', 'web portal', 'web application', 'mobile app', 'mobile application', 'source code', 'user acceptance testing', 'go-live', 'modules', 'dashboard', 'ERP', 'MIS', 'HRMS', 'LMS', 'workflow', 'e-governance', 'API', 'database design'],

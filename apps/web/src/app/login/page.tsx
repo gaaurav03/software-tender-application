@@ -51,7 +51,7 @@ function LoginInner() {
           </span>
           <div>
             <h1 className="text-[18px] font-semibold tracking-[-0.01em]">Tender Desk</h1>
-            <p className="text-[13px] text-muted">Software tenders from GeM, read with evidence</p>
+            <p className="text-[13px] text-muted">Software tenders from GeM and state portals, read with evidence</p>
           </div>
         </div>
 

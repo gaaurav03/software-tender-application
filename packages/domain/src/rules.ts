@@ -32,7 +32,14 @@ export interface RulesConfig {
     hardware: string[];
     resale: string[];
     otherServices: string[];
+    /** Construction, civil works and goods: rejected on the title like other non-software work. */
+    worksAndGoods?: string[];
     genericTitles: string[];
+    /**
+     * Words that name something software. Support terms such as "annual maintenance" or "upgrade" count
+     * only when one of these is also present, so "AMC of lifts" is not read as software support.
+     */
+    softwareContext?: string[];
   };
   /** Terms used to read the scope of work in documents. */
   scope: Record<Exclude<WorkType, 'unsure' | 'mixed'>, string[]>;

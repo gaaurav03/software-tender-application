@@ -4,7 +4,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: { default: 'Tender Desk', template: '%s · Tender Desk' },
-  description: 'Software tender finder: GeM watch, evidence-backed reading, WhatsApp alerts.',
+  description: 'Software tender finder: GeM and state portal watch, evidence-backed reading, WhatsApp alerts.',
   robots: { index: false, follow: false },
 };
 

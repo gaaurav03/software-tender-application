@@ -5,7 +5,7 @@ import { env, STARTER_GLOSSARY_HI, STARTER_RULES } from '@tf/config';
 import { db, one, q, type Queryable } from '@tf/db';
 import type { CompanyProfileData, RulesConfig } from '@tf/domain';
 import { ClaudeReader, DeterministicReader, type AiReader } from '@tf/documents';
-import { GemSource, PoliteClient, type TenderSource } from '@tf/connectors';
+import { GemSource, NicHomeSource, NprocureSource, PoliteClient, type TenderSource } from '@tf/connectors';
 import { CloudApiWhatsApp, OutboxEmail, SimulatorWhatsApp, type EmailProvider, type WhatsAppProvider } from '@tf/messaging';
 
 // ---------- queue ----------
@@ -195,7 +195,11 @@ export function svc(): Services {
     const deterministic = new DeterministicReader(STARTER_GLOSSARY_HI);
     services = {
       files: new LocalFileStore(join(process.cwd(), e.STORAGE_DIR)),
-      sources: { gem: new GemSource(e.GEM_BASE_URL, http) },
+      sources: {
+        gem: new GemSource(e.GEM_BASE_URL, http),
+        mahatenders: new NicHomeSource('mahatenders', e.MAHATENDERS_BASE_URL, 'Maharashtra', http),
+        nprocure: new NprocureSource(e.NPROCURE_BASE_URL, http),
+      },
       ai: e.ANTHROPIC_API_KEY ? new ClaudeReader(e.ANTHROPIC_API_KEY, e.AI_MODEL, DEFAULT_SETTINGS.ai.pricePaisePerMTok, deterministic) : deterministic,
       fallbackAi: deterministic,
       whatsapp:

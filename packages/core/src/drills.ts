@@ -14,7 +14,10 @@ import { recheckFollowed } from './scheduler';
  *   npm run drill -- login         unexpected login page: same as captcha
  *   npm run drill -- empty         normal page, zero rows: run fails, no tender closed
  *   npm run drill -- error         5xx from the portal: run fails, counts toward auto-pause
- *   npm run drill -- publish       publish the next queued bid (normal discovery path)
+ *   npm run drill -- publish [portal] [n]   publish the next queued bid; portal is gem (default), mahatenders or nprocure
+ *   npm run drill -- gap           12 tenders are published on the Maharashtra home page between two checks: the feed
+ *                                  records a possible gap, and a software tender pushed off unseen shows why (PRD §4).
+ *                                  Changes demo data: npm run demo:reset puts it back.
  *   npm run drill -- corrigendum <bid> [hours]   extend (or, with negative hours, bring forward) a closing date
  *   npm run drill -- cancel <bid>  cancel a bid on the portal
  *   npm run drill -- nightly       cancel a followed bid, then run the 1 AM nightly check (EC-08).
@@ -264,6 +267,40 @@ async function documentsDrill() {
   ]);
 }
 
+/**
+ * PRD §4, NIC approach step 1: a home page feed shows only the latest 10 tenders, and a busy portal can
+ * replace all ten between two checks. Two checks with no rows in common record a possible gap. The gap
+ * count is what decides whether a licensed data feed is worth buying, and the daily manual sweep covers
+ * what the feed cannot see.
+ */
+async function gapDrill() {
+  const pool = db();
+  const src = 'mahatenders';
+  const s = await one<{ status: string; paused_reason: string | null }>(pool, 'select status, paused_reason from sources where id = $1', [src]);
+  if (s?.status !== 'active') {
+    console.log(`The Maharashtra source is ${s?.status ?? 'missing'} (${s?.paused_reason ?? 'no reason'}). Resume it on the Sources page first.`);
+    return false;
+  }
+  const before = await runSourceCheck(src, 'manual'); // a fresh check to compare with
+  const published = (await control('state-publish', { portal: src, count: 12 })).published as { id: string; title: string }[];
+  console.log(`Published ${published.length} tenders on the sample Maharashtra portal between two checks.`);
+  const after = await runSourceCheck(src, 'manual');
+  const run = (await one<{ possible_gap: boolean; warnings: string[]; new_count: number; rows: number }>(pool, `select possible_gap, warnings, new_count, rows from source_runs where source_id = $1 and check_type = 'manual' order by id desc limit 1`, [src]))!;
+  const pushedOff: { id: string; title: string }[] = [];
+  for (const p of published) if (!(await one(pool, 'select 1 from tender_sightings where source_id = $1 and source_ref = $2', [src, p.id]))) pushedOff.push(p);
+  const gapsShown = (await one<{ n: number }>(pool, `select count(*)::int n from source_runs where source_id = $1 and possible_gap and started_at > now() - interval '7 days'`, [src]))!.n;
+  console.log(run.warnings.join('\n'));
+  console.log('Published and pushed off before the feed saw them:', pushedOff.map((p) => `${p.id} ${p.title}`));
+  return report([
+    ['both checks succeeded', before.status === 'succeeded' && after.status === 'succeeded'],
+    ['the second check found a full page of new tenders', run.new_count === 10],
+    ['a possible gap was recorded on that run', run.possible_gap && run.warnings.some((w) => /possible gap/i.test(w))],
+    ['tenders pushed off the home page were not invented or guessed', pushedOff.length === published.length - 10],
+    ['a software tender among them is exactly what the gap warns about', pushedOff.some((p) => /grievance/i.test(p.title))],
+    ['the Sources page counts the gap (last 7 days)', gapsShown >= 1],
+  ]);
+}
+
 async function main() {
   const [cmd, arg, arg2] = process.argv.slice(2);
   await boss('script');
@@ -276,8 +313,12 @@ async function main() {
       ok = await failureDrill(cmd);
       break;
     case 'publish':
-      console.log(await control('publish'));
-      console.log('The next fast check (within 5 minutes, or "Run now" on the Sources page) picks it up.');
+      if (arg && arg !== 'gem') console.log(await control('state-publish', { portal: arg, count: arg2 ? Number(arg2) : 1 }));
+      else console.log(await control('publish'));
+      console.log('The next fast check (or "Run now" on the Sources page) picks it up.');
+      break;
+    case 'gap':
+      ok = await gapDrill();
       break;
     case 'corrigendum': {
       if (!arg) throw new Error('Usage: npm run drill -- corrigendum <bid number or id> [shiftHours]');
@@ -310,7 +351,7 @@ async function main() {
       ok = await documentsDrill();
       break;
     default:
-      console.log('Drills: captcha | login | empty | error | publish | corrigendum <bid> [hours] | cancel <bid> | nightly | catchup | whatsapp | documents | reset');
+      console.log('Drills: captcha | login | empty | error | publish [portal] [n] | gap | corrigendum <bid> [hours] | cancel <bid> | nightly | catchup | whatsapp | documents | reset');
   }
   await stopBoss();
   await closeDb();

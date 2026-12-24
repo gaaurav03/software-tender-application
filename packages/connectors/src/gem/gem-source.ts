@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import { parseIndianDateTime } from '@tf/domain';
 import type { PoliteClient, RawPage } from '../http';
-import type { HealthResult, ListedTender, PageRequest, ParseResult, TenderDetail, TenderRef, TenderSource } from '../types';
+import type { CheckType, HealthResult, ListedTender, PageRequest, ParseResult, TenderDetail, TenderRef, TenderSource } from '../types';
 
 /**
  * GeM bid listing connector. Selectors and markers are kept here and nowhere else (PRD §12).
@@ -29,7 +29,17 @@ export const GEM_SELECTORS = {
 
 export class GemSource implements TenderSource {
   readonly id = 'gem';
+  readonly listing = 'paged' as const;
   constructor(private baseUrl: string, private http: PoliteClient) {}
+
+  /** PRD §5: the fast check reads service bids newest first with no keyword; keyword checks catch products, custom and BOQ bids. */
+  planRequests(checkType: CheckType, searchTerms: string[]): PageRequest[] {
+    const service: PageRequest = { checkType, page: 1, bidType: 'service' };
+    if (checkType === 'fast' || checkType === 'manual') return [service];
+    const keyword = searchTerms.map((k): PageRequest => ({ checkType, page: 1, keyword: k, bidType: null }));
+    if (checkType === 'keyword') return keyword;
+    return [service, ...keyword]; // nightly and catch-up reread everything
+  }
 
   listUrl(r: PageRequest): string {
     const u = new URL('/all-bids', this.baseUrl);

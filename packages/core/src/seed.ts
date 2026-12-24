@@ -64,11 +64,23 @@ async function main() {
              $2) on conflict (id) do nothing`,
     [process.env.GEM_BASE_URL ?? 'http://localhost:4100', JSON.stringify({ reviewedOn: new Date().toISOString().slice(0, 10), reviewer: 'Asha Rao', decision: 'allowed', notes: 'Allowed for the fake GeM sample server only. Live GeM (bidplus.gem.gov.in) is pending the Phase 0 terms, website policy and robots.txt review.' })],
   );
+  const reviewed = (notes: string) => JSON.stringify({ reviewedOn: new Date().toISOString().slice(0, 10), reviewer: 'Asha Rao', decision: 'allowed', notes });
+  await c.query(
+    `insert into sources (id, name, type, base_url, status, check_intervals, request_limits, policy_review) values
+      ('mahatenders', 'Maharashtra tenders (NIC home page feed)', 'portal', $1, 'active', '{"fast":5}', '{"minGapMs":2000,"jitterMs":1000,"oneAtATime":true}', $3),
+      ('nprocure', 'Gujarat nProcure', 'portal', $2, 'active', '{"fast":15,"nightly":"01:00"}', '{"minGapMs":2000,"jitterMs":1000,"oneAtATime":true}', $4)
+     on conflict (id) do nothing`,
+    [
+      process.env.MAHATENDERS_BASE_URL ?? 'http://localhost:4100/nic/mahatenders',
+      process.env.NPROCURE_BASE_URL ?? 'http://localhost:4100/nprocure',
+      reviewed('Allowed for the sample server only. Public home page feed (latest 10 tenders and change notices); the full Active Tenders list asks for a captcha and is never requested. Live mahatenders.gov.in is pending its terms and robots.txt review.'),
+      reviewed('Allowed for the sample server only. Public active-tender list, no captcha. Live nprocure.com is pending its terms and robots.txt review.'),
+    ],
+  );
   await c.query(
     `insert into sources (id, name, type, status, policy_review) values
       ('manual', 'Added by hand', 'manual', 'disabled', null),
-      ('cppp', 'CPPP (central eProcure)', 'portal', 'disabled', '{"reviewedOn":null,"decision":"pending","notes":"Phase 2. Full lists sit behind a captcha: manual daily sweep only."}'),
-      ('mahatenders', 'Maharashtra tenders (NIC)', 'portal', 'disabled', '{"reviewedOn":null,"decision":"pending","notes":"Phase 2. Home page feed only; captcha on the full list."}')
+      ('cppp', 'CPPP (central eProcure)', 'portal', 'disabled', '{"reviewedOn":null,"decision":"pending","notes":"Full lists sit behind a captcha and the old public list returns Not Found: daily manual sweep only."}')
      on conflict (id) do nothing`,
   );
   console.log('Seeded users, company profile v1, rules v1 and sources.');

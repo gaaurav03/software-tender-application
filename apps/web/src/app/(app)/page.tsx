@@ -79,7 +79,7 @@ export default function HomePage() {
           {!d && home.loading && <LoadingRows rows={5} />}
           {d && d.needsAction.length === 0 && (
             <EmptyState icon="check" title="Nothing needs action">
-              No open tenders are waiting for a decision or in preparation. New alerts appear here as GeM is checked.
+              No open tenders are waiting for a decision or in preparation. New alerts appear here as the portals are checked.
             </EmptyState>
           )}
           {d && d.needsAction.length > 0 && (
@@ -156,7 +156,7 @@ export default function HomePage() {
                   </Link>
                 </li>
               )) ?? <li className="p-5"><Skeleton /></li>}
-              {d && d.recent.length === 0 && <li className="px-5 py-4 text-[13px] text-muted">Nothing yet. The first GeM check imports quietly and sends one summary.</li>}
+              {d && d.recent.length === 0 && <li className="px-5 py-4 text-[13px] text-muted">Nothing yet. The first check of each portal imports quietly and sends one summary.</li>}
             </ul>
           </Card>
         </div>

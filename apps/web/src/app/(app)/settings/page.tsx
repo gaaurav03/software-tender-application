@@ -447,10 +447,13 @@ function SystemTab() {
           {[
             ['Return a captcha page from the fake GeM server', 'The source pauses and the admin is alerted.', 'npm run drill -- captcha'],
             ['Return a normal page with zero rows', 'The run fails and no tender is closed.', 'npm run drill -- empty'],
-            ['Make WhatsApp unavailable', 'Emails go out after 10 minutes and no duplicates follow.', 'WhatsApp page → Simulate outage'],
+            ['Stop the worker for 6 hours', 'It catches up with one summary; only tenders closing soon alert individually.', 'npm run drill -- catchup'],
+            ['Make WhatsApp unavailable', 'Emails go out and no duplicates follow.', 'npm run drill -- whatsapp'],
             ['Change a closing date 2 hours before a reminder', 'Only the new date is used.', 'npm run drill -- corrigendum'],
-            ['Make the AI provider unavailable', 'Listings still arrive and basic alerts still work.', 'Unset ANTHROPIC_API_KEY or pause AI'],
-            ['Reach the AI spending cap', 'Collection continues and the admin is told.', 'Alerts and limits → set the cap to 0'],
+            ['Make the AI provider unavailable', 'Listings still arrive and basic alerts still work.', 'npm run test:integration'],
+            ['Reach the AI spending cap', 'Collection continues and the admin is told.', 'npm run test:integration'],
+            ["Restore yesterday's backup to a new database", 'The dashboard opens on the restored copy.', 'npm run backup:restore-drill'],
+            ['Replace the whole Maharashtra home page between two checks', 'A possible gap is recorded on the Sources page.', 'npm run drill -- gap'],
           ].map(([t, r, how]) => (
             <li key={t} className="grid gap-1 px-5 py-3 md:grid-cols-[1fr_1fr_auto] md:items-center md:gap-4">
               <span className="font-medium">{t}</span><span className="text-muted">{r}</span><code className="rounded bg-sunken px-2 py-1 font-mono text-[11.5px] text-ink-2">{how}</code>

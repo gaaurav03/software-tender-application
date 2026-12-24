@@ -45,6 +45,17 @@ const LABELS: { label: string; field: string }[] = [
   { label: 'MSE Exemption for EMD', field: 'mse_emd_exempt' },
   { label: 'ePBG Percentage(%)', field: 'epbg_percent' },
   { label: 'Duration of ePBG required (Months)', field: 'epbg_months' },
+  // NIC (GePNIC) and nProcure "Tender Details" documents label the same facts differently.
+  { label: 'Tender ID', field: 'tender_number' },
+  { label: 'Published Date', field: 'published_at' },
+  { label: 'Bid Submission End Date', field: 'closing_at' },
+  { label: 'Bid Opening Date', field: 'opening_at' },
+  { label: 'Tender Value in Rs.', field: 'estimated_value' },
+  { label: 'EMD Amount in Rs.', field: 'emd_amount' },
+  { label: 'Period Of Work', field: 'contract_period' },
+  { label: 'Pre Bid Meeting Date', field: 'prebid_at' },
+  { label: 'Pre Bid Meeting Place', field: 'prebid_venue' },
+  { label: 'Documents to be Uploaded', field: 'documents_required' },
 ];
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -156,7 +167,8 @@ export function readGemFields(pages: ExtractedPage[]): FactCandidate[] {
       case 'emd_required':
         break; // folded into "emd" below
       case 'tender_number': {
-        const n = f.value.match(/[A-Z]{2,}\/\d{4}\/[A-Z]\/\d+/);
+        // GeM "GEM/2026/B/7704518", NIC "2026_PMC_904211_1", nProcure "521407".
+        const n = f.value.match(/[A-Z]{2,}\/\d{4}\/[A-Z]\/\d+|\d{4}_[A-Z0-9]+_\d+_\d+|^\d{5,}$/);
         if (n) push({ field: f.field, value: n[0], display: n[0], ...base });
         break;
       }
@@ -192,7 +204,7 @@ export function freeFormSections(pages: ExtractedPage[]): { heading: string; pag
         cur = { heading: cur.heading, page, text: '' };
         out.push(cur);
       }
-      if (!/^Bid Number: .*\|/.test(line)) cur.text += `${cur.text ? '\n' : ''}${line}`;
+      if (!/^(Bid Number|Tender ID): .*\|/.test(line)) cur.text += `${cur.text ? '\n' : ''}${line}`;
     }
   }
   return out.filter((s) => s.text.trim());

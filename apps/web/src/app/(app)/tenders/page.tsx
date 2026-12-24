@@ -171,7 +171,7 @@ function TendersInner() {
           <EmptyState icon="search" title={activeFilters.length || filters.q ? 'No tenders match these filters' : 'No tenders yet'} action={activeFilters.length || filters.q ? <Button onClick={() => router.replace(path)}>Clear filters</Button> : undefined}>
             {activeFilters.length || filters.q
               ? 'Try widening the filters, or switch to “All” to include rejected listings.'
-              : 'Tenders appear here as soon as the GeM check stores them. Check Sources if this stays empty.'}
+              : 'Tenders appear here as soon as a portal check stores them. Check Sources if this stays empty.'}
           </EmptyState>
         )}
 

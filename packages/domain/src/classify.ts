@@ -9,7 +9,7 @@ export interface TitleResult {
   /** Saved with the result so a reviewer can see which rule matched. */
   rule: string;
   softwareTerms: string[];
-  nonSoftwareTerms: { category: 'hardware' | 'resale' | 'other_services'; term: string }[];
+  nonSoftwareTerms: { category: 'hardware' | 'resale' | 'other_services' | 'works_and_goods'; term: string }[];
   /** Cut-off or generic titles skip the quick listing check and go straight to the documents. */
   generic: boolean;
 }
@@ -20,6 +20,7 @@ export function classifyTitle(title: string, rules: RulesConfig): TitleResult {
     ...findTerms(title, rules.terms.hardware).map((term) => ({ category: 'hardware' as const, term })),
     ...findTerms(title, rules.terms.resale).map((term) => ({ category: 'resale' as const, term })),
     ...findTerms(title, rules.terms.otherServices).map((term) => ({ category: 'other_services' as const, term })),
+    ...findTerms(title, rules.terms.worksAndGoods ?? []).map((term) => ({ category: 'works_and_goods' as const, term })),
   ];
   const trimmed = title.trim();
   const generic =
@@ -60,6 +61,9 @@ export function classifyScopeText(scope: string, rules: RulesConfig): WorkTypeJu
   const counts = Object.fromEntries(
     Object.entries(rules.scope).map(([k, terms]) => [k, countTerms(scope, terms)]),
   ) as Record<keyof RulesConfig['scope'], number>;
+  // "Annual maintenance" of lifts is not software support: support terms need something software nearby.
+  const context = rules.terms.softwareContext;
+  if (context?.length && counts.support > 0 && countTerms(scope, context) === 0) counts.support = 0;
 
   const software = counts.custom_build + counts.support + counts.testing_integration + counts.staffing;
   const nonSoftware = counts.hardware + counts.licence_resale + counts.other_services;

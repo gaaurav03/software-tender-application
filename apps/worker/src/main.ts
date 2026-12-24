@@ -6,14 +6,15 @@ import { env } from '@tf/config';
 import { closeDb } from '@tf/db';
 import {
   alertDeadline, assessTender, boss, checkMessage, classifyTender, cleanup, downloadDocuments, handleInbound, JOBS, queueKeywordBatches,
-  readDocument, recheckFollowed, recoverInterruptedJobs, runSourceCheck, sendDigest, sendMessage, sendWeeklyFeedbackReview, stopBoss, tick, type CheckType,
+  queueDueFastChecks, queueNightlyChecks, readDocument, recheckFollowed, recoverInterruptedJobs, runSourceCheck, sendDigest, sendMessage, sendWeeklyFeedbackReview, stopBoss, tick, type CheckType,
 } from '@tf/core';
 
 /** Cron entries. Each gets its own queue so pg-boss keeps one schedule per name. Times are IST. */
 const CRONS = (demo: boolean) => [
-  { name: 'cron.fast', cron: demo ? '* * * * *' : '*/5 * * * *', run: () => enqueueCheck('fast', 10) },
+  // Every minute; each source runs when its own interval from the sources table has passed.
+  { name: 'cron.fast', cron: '* * * * *', run: () => queueDueFastChecks(demo) },
   { name: 'cron.keyword', cron: demo ? '*/10 * * * *' : '*/30 * * * *', run: () => queueKeywordBatches() },
-  { name: 'cron.nightly', cron: '0 1 * * *', run: () => enqueueCheck('nightly', 0) },
+  { name: 'cron.nightly', cron: '0 1 * * *', run: () => queueNightlyChecks() },
   { name: 'cron.tick', cron: '* * * * *', run: () => tick() },
   { name: 'cron.digest.morning', cron: '0 9 * * *', run: () => sendDigest('morning') },
   { name: 'cron.digest.evening', cron: '0 17 * * *', run: () => sendDigest('evening') },
@@ -21,12 +22,6 @@ const CRONS = (demo: boolean) => [
   { name: 'cron.cleanup', cron: '30 3 * * *', run: () => cleanup() },
   { name: 'cron.feedback-review', cron: '0 9 * * 1', run: () => sendWeeklyFeedbackReview() }, // Mondays (PRD §7)
 ];
-
-async function enqueueCheck(checkType: CheckType, priority: number) {
-  const b = await boss('worker');
-  // The fast check always goes first: higher priority than keyword batches.
-  await b.send(JOBS.sourceCheck, { sourceId: 'gem', checkType }, { priority, singletonKey: `check:gem:${checkType}`, singletonSeconds: 50 });
-}
 
 type Handler = (data: Record<string, unknown>) => Promise<unknown>;
 
@@ -83,10 +78,10 @@ class JobRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         }
       });
     }
-    // Run the fast check and a tick straight away instead of waiting for the first minute.
-    await enqueueCheck('fast', 10);
+    // Run due fast checks and a tick straight away instead of waiting for the first minute.
+    await queueDueFastChecks(env().DEMO_FAST_SCHEDULES).catch((e) => this.log.error(`fast checks: ${e}`));
     await tick().catch((e) => this.log.error(`tick: ${e}`));
-    this.log.log(`Worker started (${env().DEMO_FAST_SCHEDULES ? 'demo schedules: fast check every minute' : 'fast check every 5 minutes'})`);
+    this.log.log(`Worker started (fast checks follow each source's interval${env().DEMO_FAST_SCHEDULES ? ', five times faster for the demo' : ''})`);
   }
 
   async onApplicationShutdown() {

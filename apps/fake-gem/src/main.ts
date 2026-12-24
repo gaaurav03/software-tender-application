@@ -6,9 +6,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { Writer } from './pdf';
 import { makeDocx, makeScannedPdf, makeXlsx, makeZip } from './attachments';
 import { BIDS, type BidDef } from './bids';
+import { corrigendumPdf as stateCorrigendumPdf, detailHtml, liveTenders, nicCaptchaHtml, nicHomeHtml, nprocureListHtml, publishQueued, STATE_PATHS, STATE_TENDERS, tenderPdf, type Portal, type StateState } from './state-portals';
 
 const PORT = Number(process.env.FAKE_GEM_PORT ?? 4100);
 const STATE_FILE = resolve(process.env.FAKE_GEM_STATE ?? join(process.cwd(), 'var', 'fake-gem', 'state.json'));
@@ -26,6 +28,8 @@ interface State {
   scenario: Scenario;
   requests: number;
   clockSkewSeconds?: number; // EC-24 drill: the portal's Date header runs ahead or behind
+  statePortals?: StateState; // Phase 2 sample portals: queued tenders published so far
+  portalScenarios?: Partial<Record<Portal, Scenario>>;
 }
 
 function istMidnight(at: Date): Date {
@@ -34,10 +38,13 @@ function istMidnight(at: Date): Date {
 }
 
 function freshState(): State {
-  return { dayStart: istMidnight(new Date()).toISOString(), published: {}, corrigenda: {}, cancelled: [], scenario: 'normal', requests: 0 };
+  return { dayStart: istMidnight(new Date()).toISOString(), published: {}, corrigenda: {}, cancelled: [], scenario: 'normal', requests: 0, statePortals: { published: {} }, portalScenarios: {} };
 }
 
 let state: State = existsSync(STATE_FILE) ? (JSON.parse(readFileSync(STATE_FILE, 'utf8')) as State) : freshState();
+state.statePortals ??= { published: {} };
+state.portalScenarios ??= {};
+const PORTALS: Portal[] = ['mahatenders', 'nprocure'];
 function save() {
   mkdirSync(dirname(STATE_FILE), { recursive: true });
   writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
@@ -137,67 +144,6 @@ function blockedHtml(kind: 'captcha' | 'login') {
 
 // ---------- PDF documents ----------
 
-const A4: [number, number] = [595, 842];
-const MARGIN = 50;
-
-function winAnsi(s: string): string {
-  // Standard PDF fonts cover WinAnsi only. Real GeM documents embed Hindi fonts; the sample sticks to English labels.
-  return s.replace(/[^\x20-\x7E\u00A0-\u00FF]/g, '?');
-}
-
-function wrap(text: string, font: PDFFont, size: number, width: number): string[] {
-  const words = winAnsi(text).split(/\s+/);
-  const lines: string[] = [];
-  let line = '';
-  for (const w of words) {
-    const cand = line ? `${line} ${w}` : w;
-    if (font.widthOfTextAtSize(cand, size) > width && line) {
-      lines.push(line);
-      line = w;
-    } else line = cand;
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
-class Writer {
-  page!: PDFPage;
-  y = 0;
-  constructor(private doc: PDFDocument, private font: PDFFont, private bold: PDFFont, private header: string) {
-    this.newPage();
-  }
-  newPage() {
-    this.page = this.doc.addPage(A4);
-    this.y = A4[1] - MARGIN;
-    this.page.drawText(winAnsi(this.header), { x: MARGIN, y: A4[1] - 30, size: 8, font: this.font, color: rgb(0.4, 0.4, 0.4) });
-  }
-  ensure(h: number) {
-    if (this.y - h < MARGIN) this.newPage();
-  }
-  heading(t: string) {
-    this.ensure(30);
-    this.y -= 8;
-    this.page.drawText(winAnsi(t), { x: MARGIN, y: this.y, size: 13, font: this.bold });
-    this.y -= 20;
-  }
-  // Label and value on one text line, the way GeM documents read after text extraction.
-  field(label: string, value: string) {
-    for (const [i, l] of wrap(`${label}: ${value}`, this.font, 10, A4[0] - 2 * MARGIN).entries()) {
-      this.ensure(14);
-      this.page.drawText(l, { x: MARGIN + (i ? 12 : 0), y: this.y, size: 10, font: this.font });
-      this.y -= 14;
-    }
-  }
-  para(t: string) {
-    for (const l of wrap(t, this.font, 10, A4[0] - 2 * MARGIN)) {
-      this.ensure(14);
-      this.page.drawText(l, { x: MARGIN, y: this.y, size: 10, font: this.font });
-      this.y -= 14;
-    }
-    this.y -= 6;
-  }
-}
-
 async function bidPdf(b: LiveBid): Promise<Uint8Array> {
   if (b.brokenDoc) return new TextEncoder().encode('%PDF-1.4\n% damaged upload, truncated by the buyer\n1 0 obj << /Type /Catalog');
   const doc = await PDFDocument.create();
@@ -294,6 +240,42 @@ async function corrigendumPdf(b: LiveBid, n: number): Promise<Uint8Array> {
   return doc.save({ useObjectStreams: false });
 }
 
+// ---------- Phase 2 sample portals ----------
+
+async function statePortalPage(res: ServerResponse, path: string, url: URL) {
+  const portal: Portal = path.startsWith(STATE_PATHS.MAHA) ? 'mahatenders' : 'nprocure';
+  const base = portal === 'mahatenders' ? STATE_PATHS.MAHA : STATE_PATHS.GUJ;
+  const rest = path.slice(base.length) || '/';
+  const scenario = state.portalScenarios![portal] ?? 'normal';
+  if (scenario === 'error') return send(res, 503, '<html><body>Service Unavailable</body></html>');
+  if (scenario === 'captcha') return send(res, 200, nicCaptchaHtml());
+  if (scenario === 'login') return send(res, 200, blockedHtml('login'));
+  const dayStart = new Date(state.dayStart);
+  const tenders = scenario === 'empty' ? [] : liveTenders(state.statePortals!, dayStart, portal);
+  const find = (id: string) => liveTenders(state.statePortals!, dayStart, portal).find((t) => t.id === id);
+  if (rest === '/robots.txt') return send(res, 200, `User-agent: *\nAllow: ${base}/\nDisallow: ${base}/active\nCrawl-delay: 2\n`, 'text/plain');
+  if (portal === 'mahatenders') {
+    if (rest === '/' || rest === '/home') return send(res, 200, nicHomeHtml(tenders));
+    if (rest === '/active') return send(res, 200, nicCaptchaHtml()); // the full list always asks for a captcha
+  } else if (rest === '/tenders') {
+    return send(res, 200, nprocureListHtml(tenders, Math.max(1, Number(url.searchParams.get('page') ?? 1))));
+  }
+  let m: RegExpMatchArray | null;
+  if ((m = rest.match(/^\/tender\/([\w-]+)\/document\.pdf$/))) {
+    const t = find(m[1]!);
+    return t ? send(res, 200, await tenderPdf(t, dayStart), 'application/pdf') : send(res, 404, 'Not Found', 'text/plain');
+  }
+  if ((m = rest.match(/^\/(?:tender\/([\w-]+)\/corrigendum|corrigendum\/([\w-]+))\/1$/))) {
+    const t = find(m[1] ?? m[2]!);
+    return t?.corrigendumShiftH ? send(res, 200, await stateCorrigendumPdf(t, dayStart), 'application/pdf') : send(res, 404, 'Not Found', 'text/plain');
+  }
+  if ((m = rest.match(/^\/tender\/([\w-]+)$/))) {
+    const t = find(m[1]!);
+    return send(res, t ? 200 : 404, detailHtml(t, portal, false));
+  }
+  return send(res, 404, 'Not Found', 'text/plain');
+}
+
 // ---------- HTTP ----------
 
 function send(res: ServerResponse, status: number, body: string | Uint8Array, type = 'text/html; charset=utf-8') {
@@ -327,7 +309,12 @@ const server = createServer(async (req, res) => {
     // ----- control endpoints (demo + failure drills) -----
     if (path === '/__control/state') {
       const queued = BIDS.filter((b) => b.queued && !state.published[b.id]).map((b) => ({ id: b.id, bidNumber: b.bidNumber, title: b.fullTitle }));
-      return send(res, 200, JSON.stringify({ scenario: state.scenario, requests: state.requests, dayStart: state.dayStart, queued, corrigenda: state.corrigenda, cancelled: state.cancelled }), 'application/json');
+      const statePortals = Object.fromEntries(PORTALS.map((p) => [p, {
+        scenario: state.portalScenarios![p] ?? 'normal',
+        open: liveTenders(state.statePortals!, new Date(state.dayStart), p).length,
+        queued: STATE_TENDERS.filter((t) => t.portal === p && t.queued && !state.statePortals!.published[`${p}:${t.id}`]).length,
+      }]));
+      return send(res, 200, JSON.stringify({ scenario: state.scenario, requests: state.requests, dayStart: state.dayStart, queued, corrigenda: state.corrigenda, cancelled: state.cancelled, statePortals }), 'application/json');
     }
     if (path === '/__control/publish' && req.method === 'POST') {
       const next = BIDS.find((b) => b.queued && !state.published[b.id]);
@@ -340,9 +327,23 @@ const server = createServer(async (req, res) => {
       const body = await readJson(req);
       const mode = String(body.mode ?? 'normal') as Scenario;
       if (!['normal', 'captcha', 'login', 'empty', 'error', 'slow'].includes(mode)) return send(res, 400, '{"error":"unknown mode"}', 'application/json');
-      state.scenario = mode;
+      const portal = body.portal ? String(body.portal) : 'gem';
+      if (portal === 'gem') state.scenario = mode;
+      else if (PORTALS.includes(portal as Portal)) state.portalScenarios![portal as Portal] = mode;
+      else return send(res, 400, '{"error":"unknown portal"}', 'application/json');
       save();
-      return send(res, 200, JSON.stringify({ scenario: mode }), 'application/json');
+      return send(res, 200, JSON.stringify({ portal, scenario: mode }), 'application/json');
+    }
+    // Phase 2 portals: publish the next N queued tenders. Publishing more than 10 between two checks of the
+    // NIC home page replaces every row, which is the "possible gap" the connector must record.
+    if (path === '/__control/state-publish' && req.method === 'POST') {
+      const body = await readJson(req);
+      const portal = String(body.portal ?? '') as Portal;
+      if (!PORTALS.includes(portal)) return send(res, 400, '{"error":"portal must be mahatenders or nprocure"}', 'application/json');
+      const published = publishQueued(state.statePortals!, portal, Math.max(1, Number(body.count ?? 1)));
+      save();
+      if (!published.length) return send(res, 409, JSON.stringify({ error: 'No queued tenders left for this portal. Reset to start again.' }), 'application/json');
+      return send(res, 200, JSON.stringify({ portal, published: published.map((t) => ({ id: t.id, title: t.title })) }), 'application/json');
     }
     if (path === '/__control/clock' && req.method === 'POST') {
       const body = await readJson(req);
@@ -376,6 +377,7 @@ const server = createServer(async (req, res) => {
 
     // ----- portal pages -----
     state.requests++;
+    if (path.startsWith(STATE_PATHS.MAHA) || path.startsWith(STATE_PATHS.GUJ)) return await statePortalPage(res, path, url);
     if (path === '/robots.txt') return send(res, 200, 'User-agent: *\nAllow: /all-bids\nAllow: /showbidDocument\nCrawl-delay: 2\n', 'text/plain');
     if (state.scenario === 'error') return send(res, 503, '<html><body>Service Unavailable</body></html>');
     if (state.scenario === 'slow') await new Promise((r) => setTimeout(r, 35_000));

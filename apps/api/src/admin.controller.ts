@@ -83,7 +83,7 @@ export class AdminController {
   async sources() {
     const list = await sourceHealth();
     const runs = await q(db(), `select * from (select r.*, row_number() over (partition by source_id order by started_at desc) as n from source_runs r) x where n <= 12 order by started_at desc`);
-    const gaps = await q(db(), `select source_id, count(*)::int as n from source_runs where started_at > now() - interval '7 days' and warnings::text like '%gap%' group by source_id`);
+    const gaps = await q(db(), `select source_id, count(*)::int as n from source_runs where started_at > now() - interval '7 days' and possible_gap group by source_id`);
     const today = await q(db(), `select source_id, count(*) filter (where status = 'succeeded')::int as ok, count(*) filter (where status = 'failed')::int as failed, coalesce(sum(new_count),0)::int as new_count, coalesce(sum(rows),0)::int as rows from source_runs where started_at > now() - interval '24 hours' group by source_id`);
     const sweep = await q(db(), `select s.portal, s.day, s.found, s.note, u.name as user_name, s.created_at from sweep_checks s left join users u on u.id = s.user_id where s.day >= current_date - 1 order by s.created_at desc`);
     return { sources: list, runs, gaps, today, sweep };

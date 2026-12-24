@@ -1,6 +1,6 @@
 import { db, one, q, tx, withAdvisoryLock, type Queryable } from '@tf/db';
-import { DAY, formatIST, normalizeBuyer, normalizeTenderNumber, sameValue } from '@tf/domain';
-import { PortalBlockedError, RateLimitedError, type ListedTender, type PageRequest, type RawPage, type TenderSource } from '@tf/connectors';
+import { DAY, formatINR, formatIST, normalizeBuyer, normalizeTenderNumber, sameValue } from '@tf/domain';
+import { isPossibleGap, PortalBlockedError, RateLimitedError, type ListedTender, type PageRequest, type RawPage, type TenderSource } from '@tf/connectors';
 import { applyTenderChanges, type TenderRow } from './changes';
 import { currentRules, enqueue, getSettings, JOBS, svc } from './infra';
 import { notifyAdmins } from './notify';
@@ -18,7 +18,7 @@ interface SourceRow {
   check_intervals: Record<string, number>;
 }
 
-interface RunTotals { pages: number; rows: number; new: number; changed: number; rejected: number; portalTotal: number | null; warnings: string[]; newTenderIds: string[]; }
+interface RunTotals { pages: number; rows: number; new: number; changed: number; rejected: number; portalTotal: number | null; warnings: string[]; newTenderIds: string[]; refs: string[]; }
 
 class RunFailure extends Error {
   constructor(message: string, readonly pause: boolean = false) {
@@ -50,13 +50,13 @@ export async function runSourceCheck(sourceId: string, checkType: CheckType, opt
     const downtimeMinutes = (await getSettings()).health.catchupAfterMinutes;
     if (checkType === 'fast' && source.last_success_at && Date.now() - source.last_success_at.getTime() > downtimeMinutes * 60_000) checkType = 'catchup';
     const run = (await one<{ id: number; started_at: Date }>(pool, `insert into source_runs (source_id, check_type, status) values ($1,$2,'running') returning id, started_at`, [sourceId, checkType]))!;
-    const totals: RunTotals = { pages: 0, rows: 0, new: 0, changed: 0, rejected: 0, portalTotal: null, warnings: [], newTenderIds: [] };
+    const totals: RunTotals = { pages: 0, rows: 0, new: 0, changed: 0, rejected: 0, portalTotal: null, warnings: [], newTenderIds: [], refs: [] };
     const started = Date.now();
     // First run ever, or a catch-up after downtime: import quietly and send one summary (EC-09, EC-10).
     const quiet = !source.last_success_at || checkType === 'catchup';
     try {
       const settings = await getSettings();
-      const requests = await planRequests(checkType, opts.keywordBatch);
+      const requests = await planRequests(connector, checkType, opts.keywordBatch);
       for (const plan of requests) {
         let req: PageRequest | null = plan;
         let unchangedPagesInRow = 0;
@@ -79,6 +79,7 @@ export async function runSourceCheck(sourceId: string, checkType: CheckType, opt
           totals.rows += parsed.tenders.length + parsed.rejectedRows.length;
           totals.rejected += parsed.rejectedRows.length;
           let pageAllUnchanged = parsed.tenders.length > 0;
+          totals.refs.push(...(parsed.feedRefs ?? parsed.tenders.map((t) => t.sourceRef)));
           for (const listed of parsed.tenders) {
             const r = await saveListing(sourceId, listed, { quiet, runStartedAt: run.started_at });
             if (r.outcome === 'new') {
@@ -104,8 +105,18 @@ export async function runSourceCheck(sourceId: string, checkType: CheckType, opt
         const change = (Math.abs(totals.portalTotal - source.last_portal_total) / source.last_portal_total) * 100;
         if (change > settings.health.maxTotalChangePercent) throw new RunFailure(`Portal total changed by ${change.toFixed(0)}% (from ${source.last_portal_total} to ${totals.portalTotal})`);
       }
+      // A feed shows only the latest rows. Two checks with nothing in common means rows may have been
+      // published and pushed off in between: record a possible gap (PRD §4). The gap count decides whether
+      // a licensed feed is worth buying, so it is recorded openly and never hidden.
+      let possibleGap = false;
+      if (connector.listing === 'feed') {
+        const prev = await one<{ row_refs: string[] | null; started_at: Date }>(pool, `select row_refs, started_at from source_runs where source_id = $1 and status = 'succeeded' and row_refs is not null and id <> $2 order by started_at desc limit 1`, [sourceId, run.id]);
+        possibleGap = isPossibleGap(prev?.row_refs, totals.refs);
+        if (possibleGap) totals.warnings.push(`Possible gap: no rows in common with the previous check at ${formatIST(prev!.started_at)}. Tenders published in between may have been pushed off the home page.`);
+      }
       // Move the "last successful run" marker only if the whole run succeeded.
       await tx(async (c) => {
+        await c.query('update source_runs set row_refs = $2, possible_gap = $3 where id = $1', [run.id, connector.listing === 'feed' ? totals.refs : null, possibleGap]);
         await c.query(
           `update source_runs set status = 'succeeded', ended_at = now(), pages = $2, rows = $3, new_count = $4, changed_count = $5, rejected_count = $6, duration_ms = $7, portal_total = $8, warnings = $9 where id = $1`,
           [run.id, totals.pages, totals.rows, totals.new, totals.changed, totals.rejected, Date.now() - started, totals.portalTotal, JSON.stringify(totals.warnings)],
@@ -120,7 +131,8 @@ export async function runSourceCheck(sourceId: string, checkType: CheckType, opt
         );
       });
       if (quiet && totals.new > 0) await sendImportSummary(sourceId, totals.newTenderIds, checkType, run.id);
-      if (checkType === 'nightly') await checkDisappeared(sourceId, run.started_at);
+      // Rows leaving a feed is normal, so only full lists check for tenders that disappeared (EC-08).
+      if (checkType === 'nightly' && connector.listing === 'paged') await checkDisappeared(sourceId, run.started_at);
       return { status: 'succeeded' as const, ...totals };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -137,13 +149,10 @@ export async function runSourceCheck(sourceId: string, checkType: CheckType, opt
   return lock.value;
 }
 
-async function planRequests(checkType: CheckType, keywordBatch?: string[]): Promise<PageRequest[]> {
-  if (checkType === 'fast' || checkType === 'manual') return [{ checkType, page: 1, bidType: 'service' }];
-  const rules = await currentRules();
-  const terms = keywordBatch ?? Object.values(rules.terms.software).flat();
-  const keyword = terms.map((k) => ({ checkType, page: 1, keyword: k, bidType: null }) as PageRequest);
-  if (checkType === 'keyword') return keyword;
-  return [{ checkType, page: 1, bidType: 'service' }, ...keyword]; // nightly and catch-up reread everything
+/** Each connector plans its own pages; search terms come from the current rules version, never from code. */
+async function planRequests(connector: TenderSource, checkType: CheckType, keywordBatch?: string[]): Promise<PageRequest[]> {
+  const terms = checkType === 'fast' || checkType === 'manual' ? [] : keywordBatch ?? Object.values((await currentRules()).terms.software).flat();
+  return connector.planRequests(checkType, terms);
 }
 
 /**
@@ -250,6 +259,7 @@ export async function saveListing(sourceId: string, l: ListedTender, opts: { qui
     await c.query('insert into tender_sightings (tender_id, source_id, source_ref, url, last_listing, doc_urls) values ($1,$2,$3,$4,$5,$6)', [t.id, sourceId, l.sourceRef, l.url, JSON.stringify(listing), JSON.stringify(docUrls)]);
     await c.query(`insert into tender_versions (tender_id, version, changes, reason) values ($1, 1, $2, 'first_seen')`, [t.id, JSON.stringify([{ field: 'first_seen', old: null, new: `${sourceId}:${l.sourceRef}` }])]);
     await saveListingFact(c, t.id, l);
+    if (l.listedValue) await saveListedValue(c, t.id, sourceId, l);
     if (l.isReverseAuction) {
       await c.query(`update tenders set alert_level = 'dashboard', work_type = (select work_type from tenders where id = $2) where id = $1`, [t.id, parent?.id ?? null]);
       // Notify only if the team submitted the original bid.
@@ -269,6 +279,21 @@ async function saveListingFact(c: Queryable, tenderId: string, l: ListedTender) 
     field: 'closing_at', value: { at: l.closingAt.toISOString(), timeStated: l.closingTimeStated }, display: formatIST(l.closingAt, l.closingTimeStated),
     rawText: l.closingAt.toISOString(), quote: `End Date: ${formatIST(l.closingAt, l.closingTimeStated)} (portal listing)`, method: 'listing', rank: 2,
   });
+}
+
+/**
+ * A value shown in the portal list (Gujarat nProcure) is evidence with the lowest rank: the tender document,
+ * buyer terms and change notices all outrank it, and none of them is replaced by it.
+ */
+async function saveListedValue(c: Queryable, tenderId: string, sourceId: string, l: ListedTender) {
+  const v = l.listedValue!;
+  const cur = await one<{ source_rank: number }>(c, `select source_rank from facts where tender_id = $1 and field = 'estimated_value' and superseded_by is null`, [tenderId]);
+  if (cur && cur.source_rank <= 5) return;
+  await upsertSimpleFact(c, tenderId, {
+    field: 'estimated_value', value: v.paise, display: formatINR(v.paise), rawText: v.text,
+    quote: `Estimated Contract Value (Rs.): ${v.text} (${sourceId} portal listing)`, method: 'listing', rank: 5, confidence: 0.9,
+  });
+  await c.query('update tenders set value_paise = $2 where id = $1 and value_paise is null', [tenderId, v.paise]);
 }
 
 /** Saves a fact from the listing or a person, superseding the current one for that field. */
@@ -293,9 +318,10 @@ export async function upsertSimpleFact(
 async function sendImportSummary(sourceId: string, tenderIds: string[], checkType: CheckType, runId: string | number) {
   await tx(async (c) => {
     const days = (await getSettings(c)).alerts.catchupInstantDays;
+    const name = (await one<{ name: string }>(c, 'select name from sources where id = $1', [sourceId]))?.name ?? sourceId;
     await notifyAdmins(c, {
       tenderId: null, type: 'import_summary', version: 0, slot: `${sourceId}:run:${runId}`,
-      text: `*${checkType === 'catchup' ? 'Catch-up' : 'First import'} finished*\n${tenderIds.length} open tenders were imported quietly from ${sourceId.toUpperCase()}. Software matches appear in the dashboard and the next digest; only tenders closing within ${days} days alert individually.\n${svc().webUrl}/tenders`,
+      text: `*${checkType === 'catchup' ? 'Catch-up' : 'First import'} finished*\n${tenderIds.length} open tenders were imported quietly from ${name}. Software matches appear in the dashboard and the next digest; only tenders closing within ${days} days alert individually.\n${svc().webUrl}/tenders`,
     });
   });
 }
