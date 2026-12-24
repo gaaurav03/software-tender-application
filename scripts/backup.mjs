@@ -12,7 +12,7 @@
  * 15 minutes of data lost); this script is the local equivalent and the drill that proves a restore works.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const DIR = join(process.cwd(), 'var', 'backups');
@@ -91,10 +91,18 @@ async function restoreDrill(keep) {
   // A second API and dashboard on the restored copy, beside the live ones.
   const env = { ...process.env, DATABASE_URL: RESTORE_URL, API_PORT: String(API_PORT) };
   const api = spawn(process.execPath, ['apps/api/dist/main.js'], { env, stdio: 'ignore' });
+  // Next adds its build folder to these two files on start; put them back so the drill leaves no change.
+  const webFiles = ['tsconfig.json', 'next-env.d.ts'].map((f) => join(process.cwd(), 'apps', 'web', f));
+  const saved = webFiles.map((f) => readFileSync(f));
   const web = spawn(process.execPath, [join(process.cwd(), 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '-p', String(WEB_PORT)], {
     cwd: join(process.cwd(), 'apps', 'web'), env: { ...process.env, API_INTERNAL_URL: `http://localhost:${API_PORT}`, NEXT_DIST_DIR: '.next-restore' }, stdio: 'ignore',
   });
-  const stop = () => { api.kill(); web.kill(); };
+  const stop = async () => {
+    api.kill();
+    web.kill();
+    await sleep(2000); // Next may still be writing as it shuts down
+    webFiles.forEach((f, i) => writeFileSync(f, saved[i]));
+  };
   try {
     check('API started on the restored copy', await waitFor(`http://localhost:${API_PORT}/auth/users`, 60_000), `port ${API_PORT}`);
     check('dashboard started on the restored copy', await waitFor(`http://localhost:${WEB_PORT}/login`, 120_000), `port ${WEB_PORT}`);
@@ -112,12 +120,12 @@ async function restoreDrill(keep) {
     const home = await fetch(`http://localhost:${WEB_PORT}/`, { headers: { cookie } });
     check('the home screen renders', home.ok);
   } finally {
-    if (!keep) stop();
+    if (!keep) await stop();
   }
   const ok = checks.every(Boolean);
   if (keep && ok) {
     console.log(`\nThe restored copy is open at http://localhost:${WEB_PORT} (API on ${API_PORT}). Press Ctrl+C to stop it.`);
-    process.on('SIGINT', () => { stop(); process.exit(0); });
+    process.on('SIGINT', () => void stop().then(() => process.exit(0)));
     await new Promise(() => undefined);
   }
   return ok;
