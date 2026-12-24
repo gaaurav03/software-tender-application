@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"],
+  "references": [{"path":"../domain"},{"path":"../db"},{"path":"../connectors"},{"path":"../documents"},{"path":"../messaging"},{"path":"../config"}]
+}

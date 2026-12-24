@@ -1,0 +1,183 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import PgBoss from 'pg-boss';
+import { env, STARTER_RULES } from '@tf/config';
+import { db, one, q, type Queryable } from '@tf/db';
+import type { CompanyProfileData, RulesConfig } from '@tf/domain';
+import { ClaudeReader, DeterministicReader, type AiReader } from '@tf/documents';
+import { GemSource, PoliteClient, type TenderSource } from '@tf/connectors';
+import { CloudApiWhatsApp, OutboxEmail, SimulatorWhatsApp, type EmailProvider, type WhatsAppProvider } from '@tf/messaging';
+
+// ---------- queue ----------
+
+/** Job names. Each job is safe to run twice and carries only record IDs (PRD §12). */
+export const JOBS = {
+  sourceCheck: 'source.check',
+  classify: 'tender.classify',
+  download: 'document.download',
+  read: 'document.read',
+  assess: 'tender.assess',
+  alertDeadline: 'alert.deadline',
+  messageSend: 'message.send',
+  messageCheck: 'message.check',
+  inbound: 'inbound.handle',
+  tick: 'system.tick',
+  digest: 'digest.send',
+  recheck: 'tender.recheck',
+  cleanup: 'system.cleanup',
+} as const;
+export type JobName = (typeof JOBS)[keyof typeof JOBS];
+
+let bossPromise: Promise<PgBoss> | null = null;
+
+/** pg-boss on the same PostgreSQL. Workers run maintenance and schedules; the API only sends. */
+export function boss(role: 'worker' | 'api' | 'script' = 'api'): Promise<PgBoss> {
+  if (!bossPromise) {
+    bossPromise = (async () => {
+      const b = new PgBoss({
+        connectionString: env().DATABASE_URL, schema: 'pgboss', application_name: `tender-finder-${role}`,
+        supervise: role === 'worker', schedule: role === 'worker', max: 5,
+      });
+      b.on('error', (e) => console.error('[pg-boss]', e.message));
+      await b.start();
+      for (const name of Object.values(JOBS)) {
+        try {
+          await b.createQueue(name, { name, retryLimit: 5, retryDelay: 15, retryBackoff: true, expireInSeconds: 15 * 60 });
+        } catch {
+          /* already exists */
+        }
+      }
+      return b;
+    })();
+  }
+  return bossPromise;
+}
+
+export async function stopBoss() {
+  if (bossPromise) {
+    const b = await bossPromise;
+    await b.stop({ graceful: true, wait: true, timeout: 10_000 });
+    bossPromise = null;
+  }
+}
+
+/**
+ * Queue a job inside the caller's transaction when one is given, so saving a record and queueing
+ * its next step succeed or fail together. `singletonKey` collapses duplicates of pending work.
+ */
+export async function enqueue(c: Queryable | null, name: JobName, data: object, opts: PgBoss.SendOptions = {}) {
+  const b = await boss();
+  const withDb = c ? { db: { executeSql: (text: string, values: unknown[]) => c.query(text, values) } } : {};
+  return b.send(name, data, { ...opts, ...withDb } as PgBoss.SendOptions);
+}
+
+// ---------- settings ----------
+
+export interface Settings {
+  ai: { dailyCapPaise: number; pricePaisePerMTok: { input: number; output: number }; paused: boolean };
+  whatsapp: { simulateOutage: boolean; fallbackAfterMinutes: number; deliveryTimeoutMinutes: number };
+  schedules: { fastMinutes: number; keywordMinutes: number; followedMinutes: number; followedFinalMinutes: number };
+  health: { maxRejectedPercent: number; maxTotalChangePercent: number; noNewTenderMinutes: number; maxPagesPerRun: number; consecutiveFailuresToPause: number };
+  alerts: { alertWaitMinutes: number; manualReminderHours: number; helpEveryHours: number; reviewQueueAlertHours: number; catchupInstantDays: number };
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  ai: { dailyCapPaise: 50_000, pricePaisePerMTok: { input: 25_000, output: 125_000 }, paused: false },
+  whatsapp: { simulateOutage: false, fallbackAfterMinutes: 10, deliveryTimeoutMinutes: 15 },
+  schedules: { fastMinutes: 5, keywordMinutes: 30, followedMinutes: 30, followedFinalMinutes: 10 },
+  health: { maxRejectedPercent: 5, maxTotalChangePercent: 40, noNewTenderMinutes: 60, maxPagesPerRun: 40, consecutiveFailuresToPause: 5 },
+  alerts: { alertWaitMinutes: 5, manualReminderHours: 2, helpEveryHours: 24, reviewQueueAlertHours: 4, catchupInstantDays: 5 },
+};
+
+export async function getSettings(c: Queryable = db()): Promise<Settings> {
+  const rows = await q<{ key: string; value: unknown }>(c, 'select key, value from settings');
+  const out = structuredClone(DEFAULT_SETTINGS) as unknown as Record<string, Record<string, unknown>>;
+  for (const r of rows) if (r.key in out) out[r.key] = { ...out[r.key], ...(r.value as object) };
+  return out as unknown as Settings;
+}
+
+export async function setSetting(c: Queryable, key: keyof Settings, value: object, userId: string | null) {
+  await c.query(
+    `insert into settings (key, value, updated_by, updated_at) values ($1, $2, $3, now())
+     on conflict (key) do update set value = settings.value || excluded.value, updated_by = excluded.updated_by, updated_at = now()`,
+    [key, JSON.stringify(value), userId],
+  );
+}
+
+// ---------- versioned rules and profile ----------
+
+export async function currentRules(c: Queryable = db()): Promise<RulesConfig> {
+  const r = await one<{ version: number; data: RulesConfig }>(c, 'select version, data from rules_versions order by version desc limit 1');
+  return r ? { ...r.data, version: r.version } : STARTER_RULES;
+}
+
+export async function currentProfile(c: Queryable = db()): Promise<{ version: number; data: CompanyProfileData }> {
+  const r = await one<{ version: number; data: CompanyProfileData }>(c, 'select version, data from company_profiles order by version desc limit 1');
+  if (!r) throw new Error('No company profile. Run the seed.');
+  return r;
+}
+
+// ---------- files ----------
+
+/** S3-compatible storage in production; a private local folder in development. Same interface. */
+export interface FileStore {
+  put(key: string, body: Uint8Array | string): Promise<void>;
+  get(key: string): Promise<Buffer>;
+}
+export class LocalFileStore implements FileStore {
+  constructor(private root: string) {}
+  private path(key: string) {
+    const p = resolve(this.root, key);
+    if (!p.startsWith(resolve(this.root))) throw new Error('Invalid storage key');
+    return p;
+  }
+  async put(key: string, body: Uint8Array | string) {
+    const p = this.path(key);
+    await mkdir(dirname(p), { recursive: true });
+    await writeFile(p, body);
+  }
+  async get(key: string) {
+    return readFile(this.path(key));
+  }
+}
+
+// ---------- service registry ----------
+
+export interface Services {
+  files: FileStore;
+  sources: Record<string, TenderSource>;
+  ai: AiReader;
+  fallbackAi: AiReader;
+  whatsapp: WhatsAppProvider;
+  email: EmailProvider;
+  webUrl: string;
+}
+
+let services: Services | null = null;
+export function svc(): Services {
+  if (!services) {
+    const e = env();
+    const http = new PoliteClient({
+      userAgent: `TenderFinderBot/0.1 (internal tender monitoring; contact ${e.CONTACT_EMAIL})`,
+      approvedHosts: e.APPROVED_DOCUMENT_HOSTS.split(',').map((h) => h.trim()).filter(Boolean),
+      allowPrivateHosts: e.ALLOW_PRIVATE_HOSTS,
+      policy: e.DEMO_FAST_SCHEDULES ? { retryDelaysMs: [2_000, 5_000, 10_000], minGapMs: 300, jitterMs: 200 } : {},
+    });
+    const deterministic = new DeterministicReader();
+    services = {
+      files: new LocalFileStore(join(process.cwd(), e.STORAGE_DIR)),
+      sources: { gem: new GemSource(e.GEM_BASE_URL, http) },
+      ai: e.ANTHROPIC_API_KEY ? new ClaudeReader(e.ANTHROPIC_API_KEY, e.AI_MODEL, DEFAULT_SETTINGS.ai.pricePaisePerMTok) : deterministic,
+      fallbackAi: deterministic,
+      whatsapp:
+        e.WHATSAPP_MODE === 'cloud' && e.WHATSAPP_TOKEN && e.WHATSAPP_PHONE_NUMBER_ID
+          ? new CloudApiWhatsApp(e.WHATSAPP_TOKEN, e.WHATSAPP_PHONE_NUMBER_ID)
+          : new SimulatorWhatsApp(async () => (await getSettings()).whatsapp.simulateOutage),
+      email: new OutboxEmail(),
+      webUrl: e.WEB_URL,
+    };
+  }
+  return services;
+}
+
+export const tenderUrl = (id: string) => `${svc().webUrl}/tenders/${id}`;
