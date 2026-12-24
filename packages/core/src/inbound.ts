@@ -121,7 +121,7 @@ export async function handleInbound(inboundId: number) {
           await reply({ text: (await alreadyDecided()) ?? 'This tender was already decided.' }, tender.id);
           return void (await done('already decided'));
         }
-        await changeTeamStatus(actor, { tenderId: tender.id, to: 'interested', channel: 'whatsapp', reason: 'Interested via WhatsApp' });
+        await changeTeamStatus(actor, { tenderId: tender.id, to: 'interested', channel: 'whatsapp', reason: 'Interested via WhatsApp', expectedVersion: tender.version });
         const items = await q<{ title: string; source_page: number | null; expires_on: Date | null }>(c, 'select title, source_page, expires_on from checklist_items where tender_id = $1 order by sort', [tender.id]);
         const list = items.slice(0, 12).map((i, n) => `${n + 1}. ${i.title}${i.source_page ? ` (p. ${i.source_page})` : ''}${i.expires_on && tender.closing_at && i.expires_on < tender.closing_at ? ' — expires before closing' : ''}`).join('\n');
         await reply({ text: `*Marked Interested*\n${tender.title}\n\n*Document checklist*\n${list || 'Checklist will appear once documents are read.'}\n\nWant to own this bid?`, buttons: [{ id: `asg:${tender.id}`, title: 'Assign me' }] }, tender.id);
@@ -146,7 +146,7 @@ export async function handleInbound(inboundId: number) {
           await reply({ text: (await alreadyDecided()) ?? 'This tender was already decided.' }, tender.id);
           return void (await done('already decided'));
         }
-        await changeTeamStatus(actor, { tenderId: tender.id, to: 'skipped', channel: 'whatsapp', reason: SKIP_REASON_LABEL[reason] ?? reason });
+        await changeTeamStatus(actor, { tenderId: tender.id, to: 'skipped', channel: 'whatsapp', reason: SKIP_REASON_LABEL[reason] ?? reason, expectedVersion: tender.version });
         await reply({ text: `Skipped (${SKIP_REASON_LABEL[reason] ?? reason}).${action.kind === 'nr' ? ' This helps tune the matching.' : ''}` }, tender.id);
         return void (await done(`skipped: ${reason}`));
       }
@@ -163,6 +163,11 @@ export async function handleInbound(inboundId: number) {
         return void (await done(`unknown button ${action.kind}`));
     }
   } catch (err) {
+    // EC-45: another answer was saved between reading the tender and saving this one. The first stands.
+    if (err instanceof DomainError && err.code === 'VERSION_CONFLICT') {
+      await reply({ text: (await alreadyDecided()) ?? 'Someone else answered first. Check the dashboard.' }, tender.id);
+      return void (await done('already decided (concurrent answer)'));
+    }
     const msg = err instanceof DomainError ? err.message : 'Something went wrong. Please use the dashboard.';
     await reply({ text: `${msg}\n${tenderUrl(tender.id)}` }, tender.id);
     await done(`error: ${err instanceof Error ? err.message : String(err)}`);
