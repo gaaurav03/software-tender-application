@@ -4,6 +4,14 @@ An internal tool that watches GeM for software engineering tenders. It reads eac
 
 Built from the *Software Tender Finder PRD* (24 Dec 2026). Section numbers like §7 refer to that document.
 
+| Home | Tender page |
+|---|---|
+| ![Home: counters, what needs action, source health](docs/screenshots/home.png) | ![Tender page: score parts, eligibility with evidence, decision panel](docs/screenshots/tender.png) |
+| **WhatsApp simulator** | **On a phone (375 px)** |
+| ![WhatsApp alert with Interested, Skip and Not relevant](docs/screenshots/whatsapp.png) | <img src="docs/screenshots/mobile-tender.png" alt="Tender page at 375 px" width="300"> |
+
+More screens: [tenders list](docs/screenshots/tenders.png), [review queue](docs/screenshots/review.png), [sources](docs/screenshots/sources.png), [home on a phone](docs/screenshots/mobile-home.png).
+
 ---
 
 ## Run it
@@ -34,7 +42,7 @@ Open **http://localhost:3000**. Sign-in is a development stand-in for company Go
 
 Every value has a local default. Copy `.env.example` to `.env` only to change something.
 
-To start from a clean database: `npm run db:reset` (with `npm run dev` running).
+To put the demo back to its starting state, for example after running the drills: `npm run demo:reset` (with `npm run dev` running). It resets the fake portal, then the database, then runs the seed again. The worker keeps running through it.
 
 ---
 
@@ -50,9 +58,11 @@ To start from a clean database: `npm run db:reset` (with `npm run dev` running).
    npm run drill -- empty                            # run fails, no tender is closed (EC-06)
    npm run drill -- corrigendum GEM/2026/B/7729981 48   # closing date +48h: new version, reminders replaced, followers told
    npm run drill -- publish                          # a new bid appears; the next check alerts on it
+   npm run drill -- nightly                          # a followed bid disappears; the 1 AM check finds it Cancelled on its own page (EC-08)
    ```
    On **Sources** the paused source can only be resumed with a written reason.
-6. **Settings → Scoring and terms:** change a weight, click **Preview on last 200 tenders** to see what moves up, down or out, then save it as a new rules version. Old scores keep the version they were made with (EC-43).
+6. **Duplicates:** on any tender, **Join a duplicate…** finds the same tender listed elsewhere and joins it. The joined copy says where it went, stops its reminders and refuses status changes; **Split** puts everything back. Similar tenders are only ever suggested in the review queue, never joined automatically.
+7. **Settings → Scoring and terms:** change a weight, click **Preview on last 200 tenders** to see what moves up, down or out, then save it as a new rules version. Old scores keep the version they were made with (EC-43).
 
 ---
 
@@ -117,10 +127,24 @@ A tender row and its next job are written in **one transaction**, because pg-bos
 
 ## Tests
 
+Four layers, each runnable on its own:
+
 ```bash
-npm test          # 71 tests: domain, documents, GeM connector on saved pages
+npm test                  # 71 unit tests: domain, documents, GeM connector on saved pages
+npm run test:integration  # 7 tests on a real PostgreSQL and job queue (a separate _test database)
+npm run journey           # 62 checks through the running API, from adding a tender to Won
+npm run drill -- <name>   # the §13 failure drills against the fake portal
 npm run typecheck
 ```
+
+- **Integration** (`packages/core/src/repeat-safety.itest.ts`) is the PRD's "repeat safety": every pipeline step run twice stores one document and sends one alert per person. It also covers:
+  - the database refusing a second message with the same send key;
+  - a double send calling the provider once;
+  - the same button press delivered twice (EC-44);
+  - Interested and Skip from two reviewers at the same moment, where the first answer stands and the second person is told who decided (EC-45);
+  - unknown numbers (EC-47);
+  - two dashboard saves racing for one version.
+- **Journey** (`scripts/journey.mjs`) walks every rule of the team-status table with the real roles: 403 for the wrong role, 422 for a move that isn't allowed, 409 for an outdated version. It also checks the checklist gate, the manual-reminder limit, fact correction, and join and split. It adds a few tenders to the demo data each run; `npm run demo:reset` clears them.
 
 Tests are named by the PRD's edge-case IDs (`EC-06`, `EC-21`, `EC-35` …) so each requirement can be traced to its test. The domain package covers:
 
@@ -131,7 +155,7 @@ Tests are named by the PRD's edge-case IDs (`EC-06`, `EC-21`, `EC-35` …) so ea
 - lakh/crore parsing and Indian number grouping;
 - day-month-year dates and 24:00 vs 00:00.
 
-Failure drills (`npm run drill -- …`) run the §13 drills against the live database and fake portal, and print PASS/FAIL for each check.
+Failure drills (`npm run drill -- …`) run the §13 drills against the live database and fake portal, and print PASS/FAIL for each check: `captcha`, `login`, `empty`, `error`, `corrigendum`, `nightly`.
 
 ---
 
@@ -151,7 +175,8 @@ Failure drills (`npm run drill -- …`) run the §13 drills against the live dat
 ## Not done in the time available
 
 - OCR for scanned pages, and reading Word, Excel and ZIP files. These are stored and flagged for a person instead.
-- Joining and splitting duplicate tenders across portals (the API endpoints exist; the dashboard only suggests matches).
+- Drills for three of the eight §13 failure drills: stopping the worker for 6 hours, a WhatsApp outage end to end, and a backup restore. The behaviour behind the first two exists (catch-up runs, email fallback); the drill scripts don't.
+- When a tender disappears from the listing and its own page also fails to load, it is set to Unknown. That branch has no drill, because the fake portal always answers.
 - The NIC and Gujarat connectors (Phase 2), reports (Phase 3), and real single sign-on.
 - The 14-day trial and the labelled test sets of 300 tenders and 100 PDFs need real data and people.
 
