@@ -32,8 +32,19 @@ const Env = z.object({
   AI_MODEL: z.string().default('claude-sonnet-5-5'),
   /** Speeds up schedules for local demos: the fast check every minute instead of every 5. */
   DEMO_FAST_SCHEDULES: flag(true),
+  /**
+   * The person-picker sign-in. On by default outside production. A hosted demo turns it on explicitly,
+   * because real company SSO (PRD §12) needs the company's Google or Microsoft account.
+   */
+  DEMO_SIGN_IN: z.enum(['true', 'false', '1', '0']).optional(),
 });
 export type Env = z.infer<typeof Env>;
+
+/** Whether the person-picker sign-in is allowed: explicit setting first, else only outside production. */
+export function demoSignIn(e: Env = env()): boolean {
+  if (e.DEMO_SIGN_IN !== undefined) return e.DEMO_SIGN_IN === 'true' || e.DEMO_SIGN_IN === '1';
+  return e.NODE_ENV !== 'production';
+}
 
 let cached: Env | null = null;
 export function env(): Env {

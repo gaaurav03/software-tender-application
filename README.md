@@ -44,6 +44,23 @@ Every value has a local default. Copy `.env.example` to `.env` only to change so
 
 To put the demo back to its starting state, for example after running the drills: `npm run demo:reset` (with `npm run dev` running). It resets the fake portal, then the database, then runs the seed again. The worker keeps running through it.
 
+### Hosted demo
+
+The `Dockerfile` builds one image that runs the sample portal server, the API, the worker and the dashboard together (`scripts/start-production.mjs`). Only the dashboard is public, on `$PORT`; it forwards `/api` to the API inside the container. PostgreSQL is a separate managed database.
+
+On first boot the container runs the migrations and, when the database is empty, imports the demo data (about a minute). A redeploy keeps the data. If any process stops, the container stops so the host restarts it.
+
+| Setting | Value |
+|---|---|
+| `DATABASE_URL` | the managed PostgreSQL connection string |
+| `SESSION_SECRET` | 32 or more random characters |
+| `WEB_URL` | the public address, used in WhatsApp message links |
+| `DEMO_SIGN_IN` | `true`: keeps the person picker, because company sign-on is not set up. Leave it out in a real deployment |
+
+Optional: a volume at `/app/var` keeps downloaded documents and the sample portal's state across restarts. `ANTHROPIC_API_KEY` switches document reading to Claude.
+
+Test the image locally against an empty database with `docker build -t tender-finder .`, then `docker run -p 3000:3000 -e DATABASE_URL=... -e DEMO_SIGN_IN=true -e SESSION_SECRET=... tender-finder`.
+
 ---
 
 ## Five-minute walkthrough

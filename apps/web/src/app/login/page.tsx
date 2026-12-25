@@ -58,7 +58,7 @@ function LoginInner() {
         <div className="rounded-2xl border border-line bg-surface shadow-[var(--shadow-card)]">
           <div className="border-b border-line px-5 py-4">
             <h2 className="text-[15px] font-semibold">Sign in</h2>
-            <p className="mt-0.5 text-[13px] text-muted">Only invited users can enter.</p>
+            <p className="mt-0.5 text-[13px] text-muted">Demo sign-in: pick a person to see the app as their role. A real deployment uses company Google or Microsoft sign-in, open to invited users only.</p>
           </div>
           <div className="p-2">
             {users.loading && <div className="space-y-2 p-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-12" />)}</div>}

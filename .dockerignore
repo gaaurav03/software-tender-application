@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.next
+**/.next-*
+var
+.env
+.git
+.jev
+coverage
+docs/screenshots

@@ -62,7 +62,7 @@ export async function makeScannedPdf(source: Uint8Array, rotate: 0 | 90 = 0): Pr
   const H = 1754;
   // Lay the text out in printed lines first, then cut it into sheets, so nothing falls off the bottom.
   const measure = createCanvas(10, 10).getContext('2d');
-  measure.font = '22px Arial';
+  measure.font = '22px Arial, "Liberation Sans", "DejaVu Sans", sans-serif';
   const sheets: string[][] = [];
   for (const pageText of text as string[]) {
     let sheet: string[] = [];
@@ -84,7 +84,7 @@ export async function makeScannedPdf(source: Uint8Array, rotate: 0 | 90 = 0): Pr
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = '#111';
-    ctx.font = '22px Arial';
+    ctx.font = '22px Arial, "Liberation Sans", "DejaVu Sans", sans-serif';
     lines.forEach((l, i) => ctx.fillText(l, 80, 90 + i * 34));
     let img = c;
     if (rotate === 90) {

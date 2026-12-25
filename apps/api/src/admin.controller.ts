@@ -6,6 +6,7 @@ import {
   getRecallSample, labelRecallItem, sendDigest, sendWeeklyFeedbackReview, setSetting, skipReasonsReport, sourcesReport, targetsReport,
   type Settings,
 } from '@tf/core';
+import { demoSignIn } from '@tf/config';
 import { audit, db, one, q, tx } from '@tf/db';
 import type { CompanyProfileData, RulesConfig } from '@tf/domain';
 import { CurrentUser, MinRole, parse, Public, SESSION_COOKIE, sessionCookie, type SessionUser } from './http';
@@ -23,7 +24,7 @@ export class AuthController {
   @Public()
   @Post('auth/dev-login')
   async devLogin(@Body() body: unknown, @Res({ passthrough: true }) res: Response) {
-    if (process.env.NODE_ENV === 'production') throw new DomainError('DISABLED', 'Development sign-in is off in production', 403);
+    if (!demoSignIn()) throw new DomainError('DISABLED', 'Demo sign-in is off. Use company sign-in.', 403);
     const b = parse(z.object({ email: z.string().email() }), body);
     const u = await one<{ id: string }>(db(), 'select id from users where lower(email) = lower($1) and active', [b.email]);
     // Only invited users can enter.
