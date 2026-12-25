@@ -1,6 +1,6 @@
 # Tender Desk: software tender finder
 
-An internal tool that watches GeM for software engineering tenders. It reads each tender's documents and backs every fact with the page and sentence it came from. It scores the fit with plain arithmetic in code, alerts the team on WhatsApp, and tracks each tender until a person decides.
+An internal tool that watches government tender portals (GeM, plus the Phase 2 Maharashtra NIC feed and Gujarat nProcure) for software engineering tenders. It reads each tender's documents and backs every fact with the page and sentence it came from. It scores the fit with plain arithmetic in code, alerts the team on WhatsApp, and tracks each tender until a person decides.
 
 Built from the *Software Tender Finder PRD* (24 Dec 2026). Section numbers like §7 refer to that document.
 
@@ -10,7 +10,7 @@ Built from the *Software Tender Finder PRD* (24 Dec 2026). Section numbers like 
 | **WhatsApp simulator** | **On a phone (375 px)** |
 | ![WhatsApp alert with Interested, Skip and Not relevant](docs/screenshots/whatsapp.png) | <img src="docs/screenshots/mobile-tender.png" alt="Tender page at 375 px" width="300"> |
 
-More screens: [tenders list](docs/screenshots/tenders.png), [review queue](docs/screenshots/review.png), [sources](docs/screenshots/sources.png), [home on a phone](docs/screenshots/mobile-home.png).
+More screens: [tenders list](docs/screenshots/tenders.png), [review queue](docs/screenshots/review.png), [sources](docs/screenshots/sources.png), [reports](docs/screenshots/reports.png), [home on a phone](docs/screenshots/mobile-home.png).
 
 ---
 
@@ -23,7 +23,7 @@ npm install
 npm run db:up             # PostgreSQL 16 in Docker, on port 5433
 npm run build             # compile the TypeScript workspace packages
 npm run db:migrate
-npm run dev               # fake GeM :4100, API :4300, worker, dashboard :3000
+npm run dev               # fake portals :4100, API :4300, worker, dashboard :3000
 ```
 
 In a second terminal, once `npm run dev` is up:
@@ -54,15 +54,21 @@ To put the demo back to its starting state, for example after running the drills
 4. **Review queue:** a vague "Custom Bid for Services" waits for a person. Use `J`/`K` to move, then `R` (relevant) or `N` (not relevant).
 5. **Run the failure drills**:
    ```bash
-   npm run drill -- captcha                          # source pauses, admin is alerted
+   npm run drill -- captcha                          # source pauses, admin is alerted (EC-07)
    npm run drill -- empty                            # run fails, no tender is closed (EC-06)
    npm run drill -- corrigendum GEM/2026/B/7729981 48   # closing date +48h: new version, reminders replaced, followers told
-   npm run drill -- publish                          # a new bid appears; the next check alerts on it
    npm run drill -- nightly                          # a followed bid disappears; the 1 AM check finds it Cancelled on its own page (EC-08)
+   npm run drill -- catchup                          # worker off for hours: one summary, individual alerts only for bids closing within 5 days (EC-09)
+   npm run drill -- whatsapp                         # WhatsApp down: email goes out instead, no duplicates afterwards
+   npm run drill -- documents                        # a scanned PDF is read by OCR; OCR values are shown as "Needs checking"
+   npm run drill -- gap                              # the NIC home page feed misses rows; a possible gap is recorded
+   npm run drill -- publish                          # a new bid appears; the next check alerts on it
+   npm run backup:restore-drill                      # restore the latest backup to a new database and open a dashboard on it
    ```
-   On **Sources** the paused source can only be resumed with a written reason.
+   The captcha drill leaves GeM paused on purpose: on **Sources** it can only be resumed with a written reason, and the other GeM drills wait until it is. The AI-unavailable and AI-spending-cap drills are integration tests (`npm run test:integration`). Run `npm run demo:reset` afterwards, because the drills change the demo data.
 6. **Duplicates:** on any tender, **Join a duplicate…** finds the same tender listed elsewhere and joins it. The joined copy says where it went, stops its reminders and refuses status changes; **Split** puts everything back. Similar tenders are only ever suggested in the review queue, never joined automatically.
-7. **Settings → Scoring and terms:** change a weight, click **Preview on last 200 tenders** to see what moves up, down or out, then save it as a new rules version. Old scores keep the version they were made with (EC-43).
+7. **Reports:** the §1 targets measured from stored records (discovery and alert delay, precision, closing-date accuracy, silent failures), the weekly blind recall sample of 200 listings, the weekly feedback review of which rules caused wrong results, and which sources produce useful tenders.
+8. **Settings → Scoring and terms:** change a weight, click **Preview on last 200 tenders** to see what moves up, down or out, then save it as a new rules version. Old scores keep the version they were made with (EC-43).
 
 ---
 
@@ -70,13 +76,14 @@ To put the demo back to its starting state, for example after running the drills
 
 | Part | State | Why |
 |---|---|---|
-| Collection, pipeline, matching, scoring, eligibility, reminders, roles, audit | **Real**, against PostgreSQL and the pg-boss queue | |
+| Collection, pipeline, matching, scoring, eligibility, reminders, roles, audit, reports, backups | **Real**, against PostgreSQL and the pg-boss queue | |
 | GeM portal | **Simulated** by `apps/fake-gem`, which serves listing pages, PDF bid documents, change notices, reverse auctions and captcha or login pages in the shape of the public site | PRD §4 and Phase 0: read the terms and robots.txt first and get a written yes, and the PRD records that GeM's robots.txt could not be read. The connector (`packages/connectors/src/gem`) is tested on saved pages; it points at the real site by changing `GEM_BASE_URL` once that review allows it |
+| Maharashtra (NIC home page feed) and Gujarat nProcure | **Simulated** by the same fake server, in the shapes PRD §4 describes | Same Phase 0 reason. Each connector folder has a README with its terms review, sample pages and known problems |
 | WhatsApp | **Simulated** delivery. Replies take the real webhook path, including the signature check | The Cloud API needs Meta business verification and approved templates (days). The `CloudApiWhatsApp` adapter is written; set `WHATSAPP_MODE=cloud` with a token to switch |
 | Email fallback | Written to an outbox shown on the WhatsApp screen | No mail server needed for the demo |
-| AI document reading | **Deterministic reader** by default. Claude is used when `ANTHROPIC_API_KEY` is set | Both sit behind one `AiReader` interface. Every answer, from either, must quote text that exists on the stated page, or the field stays unknown (§8). Cost is logged per call, with a daily cap |
+| AI document reading | **Deterministic reader** by default. Claude is used when `ANTHROPIC_API_KEY` is set | Both sit behind one `AiReader` interface. Every answer, from either, must quote text that exists on the stated page, or the field stays unknown (§8). Cost is logged per call, with a daily cap: the admin is warned at 80%, and AI reading pauses at 100% while collection carries on |
 | Sign-in | Development email picker | Single sign-on with two-step verification needs the company's identity provider |
-| OCR, Word/Excel/ZIP reading | Not built. Such files are stored and sent to the review queue | Time. PDF text is read page by page |
+| Document formats | **Real**: PDF text page by page, Tesseract OCR in English and Hindi for scanned or rotated pages, Word, Excel and ZIP (at most 100 files, 500 MB unpacked, 2 levels) | Each file is opened in a separate process with no network, a 2 GB heap and a 5-minute limit. Virus scanning of uploads is not built |
 
 ---
 
@@ -93,8 +100,10 @@ apps/
 packages/
   domain/       Pure functions: work type, score, eligibility, status rules, money, dates, alert level.
                 No database or network code
-  connectors/   TenderSource interface; one folder per portal, with saved sample pages
-  documents/    Download checks, page-by-page PDF text, GeM field reading, evidence verification, AiReader
+  connectors/   TenderSource interface; one folder per portal (gem, nic, nprocure), each with saved sample pages
+                and a README
+  documents/    Download checks, PDF text, OCR, Word/Excel/ZIP, sandboxed reading, GeM field reading,
+                evidence verification, AiReader
   messaging/    WhatsApp (simulator and Cloud API) and email
   db/           SQL migrations, pool, transactions, advisory locks, audit
   core/         Use cases that join them: ingest, pipeline, workflow, inbound replies, scheduler, drills
@@ -130,9 +139,9 @@ A tender row and its next job are written in **one transaction**, because pg-bos
 Four layers, each runnable on its own:
 
 ```bash
-npm test                  # 71 unit tests: domain, documents, GeM connector on saved pages
-npm run test:integration  # 7 tests on a real PostgreSQL and job queue (a separate _test database)
-npm run journey           # 62 checks through the running API, from adding a tender to Won
+npm test                  # 96 unit tests: domain, documents, the three connectors on saved pages
+npm run test:integration  # 11 tests on a real PostgreSQL and job queue (a separate _test database)
+npm run journey           # 61 checks through the running API, from adding a tender to Won
 npm run drill -- <name>   # the §13 failure drills against the fake portal
 npm run typecheck
 ```
@@ -143,7 +152,8 @@ npm run typecheck
   - the same button press delivered twice (EC-44);
   - Interested and Skip from two reviewers at the same moment, where the first answer stands and the second person is told who decided (EC-45);
   - unknown numbers (EC-47);
-  - two dashboard saves racing for one version.
+  - two dashboard saves racing for one version;
+  - the AI provider being unavailable, and the AI spending cap being reached (two of the §13 drills).
 - **Journey** (`scripts/journey.mjs`) walks every rule of the team-status table with the real roles: 403 for the wrong role, 422 for a move that isn't allowed, 409 for an outdated version. It also checks the checklist gate, the manual-reminder limit, fact correction, and join and split. It adds a few tenders to the demo data each run; `npm run demo:reset` clears them.
 
 Tests are named by the PRD's edge-case IDs (`EC-06`, `EC-21`, `EC-35` …) so each requirement can be traced to its test. The domain package covers:
@@ -155,7 +165,9 @@ Tests are named by the PRD's edge-case IDs (`EC-06`, `EC-21`, `EC-35` …) so ea
 - lakh/crore parsing and Indian number grouping;
 - day-month-year dates and 24:00 vs 00:00.
 
-Failure drills (`npm run drill -- …`) run the §13 drills against the live database and fake portal, and print PASS/FAIL for each check: `captcha`, `login`, `empty`, `error`, `corrigendum`, `nightly`.
+Failure drills (`npm run drill -- …`) run against the live database and fake portals and print PASS/FAIL for each check. All eight §13 drills exist: captcha (`captcha`, `login`), zero rows (`empty`), worker stopped (`catchup`), WhatsApp unavailable (`whatsapp`), closing date changed (`corrigendum`), AI unavailable and AI cap (integration tests), and backup restore (`npm run backup:restore-drill`). Extra drills: `error`, `nightly`, `gap`, `documents`.
+
+**Backups.** `npm run backup` writes a compressed `pg_dump` to `var/backups` and keeps the last 14. The restore drill loads the latest one into a new database, checks every table and the append-only triggers, then starts a second API and dashboard on it and opens a tender page.
 
 ---
 
@@ -172,12 +184,14 @@ Failure drills (`npm run drill -- …`) run the §13 drills against the live dat
 
 ---
 
-## Not done in the time available
+## Not done
 
-- OCR for scanned pages, and reading Word, Excel and ZIP files. These are stored and flagged for a person instead.
-- Drills for three of the eight §13 failure drills: stopping the worker for 6 hours, a WhatsApp outage end to end, and a backup restore. The behaviour behind the first two exists (catch-up runs, email fallback); the drill scripts don't.
-- When a tender disappears from the listing and its own page also fails to load, it is set to Unknown. That branch has no drill, because the fake portal always answers.
-- The NIC and Gujarat connectors (Phase 2), reports (Phase 3), and real single sign-on.
-- The 14-day trial and the labelled test sets of 300 tenders and 100 PDFs need real data and people.
+- **Live portals.** The connectors read the fake portals. Pointing them at the real sites waits on the Phase 0 terms and robots.txt review, and their page parsing will need adjusting to the real pages.
+- **Real WhatsApp delivery** waits on Meta business verification and approved templates. The Cloud API adapter is written but switched off.
+- **Real single sign-on** (Google or Microsoft with two-step verification) needs the company's identity provider. The demo uses a person picker.
+- **Virus scanning** of uploaded files, and **expiring file links** served from S3-compatible storage. Files are kept in local storage under `var/`.
+- **The Unknown branch of EC-08** (a tender's own page also fails to load) has no drill, because the fake portal always answers.
+- **Phase 3 portals** (Karnataka, other state systems, railways and public companies) and the alert mailbox and licensed data feed from §4.
+- **The 14-day trial and the labelled sets** (300 tenders, 100 PDFs) need real data and people. The tooling for them exists: feedback, the weekly recall sample and the targets report.
 
 > Check the official portal before acting. Dates and conditions can change.
