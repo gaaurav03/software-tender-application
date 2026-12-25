@@ -1,0 +1,19 @@
+# Render Blueprint for a free hosted demo: New > Blueprint, pick this repo.
+# The database is external (Neon's free plan), because Render's free PostgreSQL is deleted after 30 days.
+services:
+  - type: web
+    name: tender-finder
+    runtime: docker
+    plan: free
+    healthCheckPath: /login
+    envVars:
+      - key: DATABASE_URL        # Neon connection string (the direct one, not the pooled one)
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DEMO_SIGN_IN        # person-picker sign-in; company SSO is not set up
+        value: "true"
+      - key: OCR_ENABLED         # OCR does not fit in the free plan's 512 MB; scans go to manual reading
+        value: "false"
+      - key: WEB_URL             # the https://....onrender.com address, for WhatsApp message links
+        sync: false

@@ -59,6 +59,8 @@ On first boot the container runs the migrations and, when the database is empty,
 
 Optional: a volume at `/app/var` keeps downloaded documents and the sample portal's state across restarts. `ANTHROPIC_API_KEY` switches document reading to Claude.
 
+**Free hosting:** `render.yaml` sets up Render's free web plan, with the database on Neon's free plan. Measured under a 512 MB cap, the app peaks at about 330 MB with OCR off. With OCR on it reaches the cap, so the blueprint turns OCR off and scanned pages go to manual reading. Render's free plan sleeps after 15 minutes without visitors, so the first visit after that takes about a minute, and the worker catches up on waking (EC-09).
+
 Test the image locally against an empty database with `docker build -t tender-finder .`, then `docker run -p 3000:3000 -e DATABASE_URL=... -e DEMO_SIGN_IN=true -e SESSION_SECRET=... tender-finder`.
 
 ---
