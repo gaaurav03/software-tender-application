@@ -49,7 +49,7 @@ const PORTALS: Portal[] = ['mahatenders', 'nprocure'];
 // every restart would begin a new demo calendar, shift every sample date and look like a change notice
 // on every tender. Writes are queued so they land in order.
 const STATE_IN_DB = process.env.FAKE_PORTAL_STATE === 'db';
-const statePool = STATE_IN_DB ? new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1, application_name: 'tender-finder-sample-portal' }) : null;
+const statePool = STATE_IN_DB ? new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1, connectionTimeoutMillis: 20_000, application_name: 'tender-finder-sample-portal' }) : null;
 let dbWrite: Promise<unknown> = Promise.resolve();
 
 function save() {

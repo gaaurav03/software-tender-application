@@ -44,12 +44,15 @@ function stopAll(code) {
 process.on('SIGTERM', () => stopAll(0));
 process.on('SIGINT', () => stopAll(0));
 
-async function waitFor(url, label, tries = 60) {
+// Each try has its own timeout, so a process that accepts the connection but never answers cannot hang the
+// start forever; after `tries` seconds the start fails loudly and the host restarts the container.
+async function waitFor(url, label, tries = 120) {
   for (let i = 0; i < tries; i++) {
     try {
-      const r = await fetch(url);
+      const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
       if (r.status < 500) return;
     } catch { /* not up yet */ }
+    if (i > 0 && i % 15 === 0) console.log(`[start] Still waiting for the ${label} (${i} s)`);
     await new Promise((r) => setTimeout(r, 1000));
   }
   throw new Error(`${label} did not start at ${url}`);
@@ -58,7 +61,7 @@ async function waitFor(url, label, tries = 60) {
 const run = (script, args = [], name) => execFileSync(process.execPath, [...heapFlag(name), script, ...args], { stdio: 'inherit', env: process.env });
 
 async function databaseIsEmpty() {
-  const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  const client = new pg.Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 20_000 });
   await client.connect();
   try {
     const r = await client.query('select count(*)::int as n from users');
@@ -76,6 +79,7 @@ try {
   start('portal', ['apps/fake-gem/dist/main.js']);
   await waitFor(`http://localhost:${process.env.FAKE_GEM_PORT ?? 4100}/`, 'Sample portal server');
 
+  console.log('[start] Starting the API and the dashboard');
   start('api', ['apps/api/dist/main.js']);
   start('web', ['../../node_modules/next/dist/bin/next', 'start', '-p', PORT, '-H', '0.0.0.0'], { cwd: 'apps/web' });
   await waitFor(`http://localhost:${process.env.API_PORT ?? 4300}/auth/users`, 'API');

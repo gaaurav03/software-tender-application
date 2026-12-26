@@ -12,7 +12,7 @@ types.setTypeParser(1700, (v) => Number(v));
 
 let pool: Pool | null = null;
 export function db(): Pool {
-  if (!pool) pool = new Pool({ connectionString: env().DATABASE_URL, max: env().DB_POOL_MAX, application_name: process.env.APP_NAME ?? 'tender-finder' });
+  if (!pool) pool = new Pool({ connectionString: env().DATABASE_URL, max: env().DB_POOL_MAX, connectionTimeoutMillis: 20_000, application_name: process.env.APP_NAME ?? 'tender-finder' });
   return pool;
 }
 
