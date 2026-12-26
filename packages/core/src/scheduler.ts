@@ -161,7 +161,10 @@ export async function recheckFollowed() {
 export async function cleanup() {
   const raw = await db().query(`delete from raw_pages where fetched_at < now() - interval '90 days'`);
   const docs = await db().query(`update documents d set storage_key = null, error = 'File deleted after 180 days (facts kept)' from tenders t where t.id = d.tender_id and t.team_status = 'skipped' and t.updated_at < now() - interval '180 days' and d.storage_key is not null`);
-  return { rawPages: raw.rowCount, documents: docs.rowCount };
+  // With FILE_STORE=db the bytes are in file_blobs: drop the ones no document points to any more. A day's
+  // grace covers a document that is stored but whose row is not written yet.
+  const blobs = await db().query(`delete from file_blobs b where b.key like 'documents/%' and b.created_at < now() - interval '1 day' and not exists (select 1 from documents d where d.storage_key = b.key)`);
+  return { rawPages: raw.rowCount, documents: docs.rowCount, blobs: blobs.rowCount };
 }
 
 /** Splits the keyword list into small batches so the fast check always goes first (PRD §5). */

@@ -6,6 +6,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import pg from 'pg';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { Writer } from './pdf';
 import { makeDocx, makeScannedPdf, makeXlsx, makeZip } from './attachments';
@@ -42,14 +43,35 @@ function freshState(): State {
 }
 
 let state: State = existsSync(STATE_FILE) ? (JSON.parse(readFileSync(STATE_FILE, 'utf8')) as State) : freshState();
-state.statePortals ??= { published: {} };
-state.portalScenarios ??= {};
 const PORTALS: Portal[] = ['mahatenders', 'nprocure'];
+
+// On a host whose disk is wiped on restart (free Render), the state also lives in PostgreSQL. Without it
+// every restart would begin a new demo calendar, shift every sample date and look like a change notice
+// on every tender. Writes are queued so they land in order.
+const STATE_IN_DB = process.env.FAKE_PORTAL_STATE === 'db';
+const statePool = STATE_IN_DB ? new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1, application_name: 'tender-finder-sample-portal' }) : null;
+let dbWrite: Promise<unknown> = Promise.resolve();
+
 function save() {
   mkdirSync(dirname(STATE_FILE), { recursive: true });
   writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+  if (statePool) {
+    const json = JSON.stringify(state);
+    dbWrite = dbWrite
+      .then(() => statePool.query('insert into fake_portal_state (id, state, updated_at) values (1, $1, now()) on conflict (id) do update set state = excluded.state, updated_at = now()', [json]))
+      .catch((e: Error) => console.error(`[fake-gem] could not save state to the database: ${e.message}`));
+  }
 }
-save();
+
+async function loadState() {
+  if (statePool) {
+    const r = await statePool.query<{ state: State }>('select state from fake_portal_state where id = 1');
+    if (r.rows[0]) state = r.rows[0].state;
+  }
+  state.statePortals ??= { published: {} };
+  state.portalScenarios ??= {};
+  save();
+}
 
 interface LiveBid extends BidDef { start: Date; end: Date; opening: Date; prebid: Date | null; corrigenda: Corrigendum[]; cancelled: boolean; }
 
@@ -418,4 +440,9 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`fake-gem listening on http://localhost:${PORT} (scenario: ${state.scenario}, state: ${STATE_FILE})`));
+loadState()
+  .then(() => server.listen(PORT, () => console.log(`fake-gem listening on http://localhost:${PORT} (scenario: ${state.scenario}, state: ${STATE_IN_DB ? 'database' : STATE_FILE})`)))
+  .catch((e: Error) => {
+    console.error(`[fake-gem] could not load state: ${e.message}`);
+    process.exit(1);
+  });

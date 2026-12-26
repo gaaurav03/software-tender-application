@@ -42,10 +42,65 @@ class JobRunner implements OnApplicationBootstrap, OnApplicationShutdown {
     [JOBS.inbound]: { fn: (d) => handleInbound(Number(d.inboundId)), concurrency: 2 },
   };
 
+  private stopping = false;
+
+  /**
+   * Small-host mode (WORKER_SLOTS set, e.g. free Render with a pooled database of ~15 connections).
+   * The normal mode runs about 26 jobs at once, and a job can hold a second connection while it holds a
+   * first (a run lock, a transaction), so a small pool starves: every connection is held by a job waiting
+   * for another. Here a few slots take one job at a time, and only when free: a job is never "active"
+   * while it waits, so pg-boss's expiry and retries stay correct. Slot 0 takes everything; the others
+   * skip the long jobs (portal checks, document reading) so replies, messages and scoring never queue
+   * behind them.
+   */
+  private async runSlots(b: PgBoss, slots: number, crons: { name: string; run: () => Promise<unknown> }[]) {
+    const LONG = new Set<string>([JOBS.sourceCheck, JOBS.read, JOBS.download]);
+    // Order is priority: people's replies and messages first, then the pipeline, then the scheduled jobs.
+    const order: { name: string; fn: Handler; cron: boolean }[] = [
+      ...[JOBS.inbound, JOBS.messageSend, JOBS.classify, JOBS.assess, JOBS.alertDeadline, JOBS.messageCheck, JOBS.download, JOBS.read, JOBS.sourceCheck]
+        .map((name) => ({ name, fn: this.handlers[name]!.fn, cron: false })),
+      ...crons.map((c) => ({ name: c.name, fn: () => c.run(), cron: true })),
+    ];
+    const slot = async (i: number) => {
+      const queues = i === 0 ? order : order.filter((q) => !LONG.has(q.name));
+      while (!this.stopping) {
+        let ran = false;
+        for (const q of queues) {
+          const [job] = await b.fetch<Record<string, unknown>>(q.name, { batchSize: 1 }).catch(() => []);
+          if (!job) continue;
+          ran = true;
+          try {
+            await q.fn(job.data);
+            await b.complete(q.name, job.id);
+          } catch (e) {
+            this.log.error(`${q.name} ${job.id} failed: ${e instanceof Error ? e.message : e}`);
+            // Scheduled jobs log and move on, as in the normal mode; pipeline jobs retry with growing delays.
+            await (q.cron ? b.complete(q.name, job.id) : b.fail(q.name, job.id, { message: e instanceof Error ? e.message : String(e) })).catch(() => undefined);
+          }
+          break; // back to the top: the most urgent queue goes first again
+        }
+        if (!ran) await new Promise((r) => setTimeout(r, 1000));
+      }
+    };
+    for (let i = 0; i < slots; i++) void slot(i);
+  }
+
   async onApplicationBootstrap() {
     const b = await boss('worker');
     const recovered = await recoverInterruptedJobs();
     if (recovered) this.log.warn(`${recovered} job(s) were cut off by the last shutdown and will be retried now`);
+    const slots = env().WORKER_SLOTS;
+    if (slots > 0) {
+      const crons = CRONS(env().DEMO_FAST_SCHEDULES);
+      for (const c of crons) {
+        await b.createQueue(c.name, { name: c.name, retryLimit: 0 }).catch(() => undefined);
+        await b.schedule(c.name, c.cron, {}, { tz: 'Asia/Kolkata' });
+      }
+      await this.runSlots(b, slots, crons);
+      await queueDueFastChecks(env().DEMO_FAST_SCHEDULES).catch((e) => this.log.error(`fast checks: ${e}`));
+      this.log.log(`Worker started in small-host mode: ${slots} job slots`);
+      return;
+    }
     for (const [name, h] of Object.entries(this.handlers)) {
       for (let i = 0; i < h.concurrency; i++) {
         await b.work(name, { batchSize: 1, pollingIntervalSeconds: 1 }, async (jobs: PgBoss.Job<Record<string, unknown>>[]) => {
@@ -85,6 +140,7 @@ class JobRunner implements OnApplicationBootstrap, OnApplicationShutdown {
   }
 
   async onApplicationShutdown() {
+    this.stopping = true;
     await stopBoss();
     await closeDb();
   }

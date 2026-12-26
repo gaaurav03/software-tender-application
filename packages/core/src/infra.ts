@@ -43,7 +43,7 @@ export function boss(role: 'worker' | 'api' | 'script' = 'api'): Promise<PgBoss>
     bossPromise = (async () => {
       const b = new PgBoss({
         connectionString: env().DATABASE_URL, schema: 'pgboss', application_name: `tender-finder-${role}`,
-        supervise: role === 'worker', schedule: role === 'worker', max: 5,
+        supervise: role === 'worker', schedule: role === 'worker', max: env().PGBOSS_POOL_MAX,
       });
       b.on('error', (e) => console.error('[pg-boss]', e.message));
       await b.start();
@@ -170,6 +170,30 @@ export class LocalFileStore implements FileStore {
   }
 }
 
+/**
+ * For hosts whose disk is wiped on restart: documents and uploads go to PostgreSQL (file_blobs), so the
+ * tender page can still open them after a restart. Raw portal pages stay on local disk: they are debugging
+ * copies only, never shown in the dashboard, and in the database they would fill a free plan in days.
+ */
+export class DbFileStore implements FileStore {
+  constructor(private local: FileStore) {}
+  private static onDisk(key: string) {
+    return key.startsWith('raw/');
+  }
+  async put(key: string, body: Uint8Array | string) {
+    if (DbFileStore.onDisk(key)) return this.local.put(key, body);
+    const buf = typeof body === 'string' ? Buffer.from(body) : Buffer.from(body);
+    // Keys are content-addressed (a hash), so a second put of the same key is the same bytes.
+    await db().query('insert into file_blobs (key, body, bytes) values ($1, $2, $3) on conflict (key) do nothing', [key, buf, buf.length]);
+  }
+  async get(key: string) {
+    if (DbFileStore.onDisk(key)) return this.local.get(key);
+    const r = await one<{ body: Buffer }>(db(), 'select body from file_blobs where key = $1', [key]);
+    if (!r) throw new Error(`File not found: ${key}`);
+    return r.body;
+  }
+}
+
 // ---------- service registry ----------
 
 export interface Services {
@@ -194,7 +218,7 @@ export function svc(): Services {
     });
     const deterministic = new DeterministicReader(STARTER_GLOSSARY_HI);
     services = {
-      files: new LocalFileStore(join(process.cwd(), e.STORAGE_DIR)),
+      files: e.FILE_STORE === 'db' ? new DbFileStore(new LocalFileStore(join(process.cwd(), e.STORAGE_DIR))) : new LocalFileStore(join(process.cwd(), e.STORAGE_DIR)),
       sources: {
         gem: new GemSource(e.GEM_BASE_URL, http),
         mahatenders: new NicHomeSource('mahatenders', e.MAHATENDERS_BASE_URL, 'Maharashtra', http),

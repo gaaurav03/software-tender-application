@@ -57,9 +57,19 @@ On first boot the container runs the migrations and, when the database is empty,
 | `WEB_URL` | the public address, used in WhatsApp message links |
 | `DEMO_SIGN_IN` | `true`: keeps the person picker, because company sign-on is not set up. Leave it out in a real deployment |
 
-Optional: a volume at `/app/var` keeps downloaded documents and the sample portal's state across restarts. `ANTHROPIC_API_KEY` switches document reading to Claude.
+Optional: a volume at `/app/var` keeps raw portal pages across restarts. `ANTHROPIC_API_KEY` switches document reading to Claude.
 
-**Free hosting:** `render.yaml` sets up Render's free web plan, with the database on Neon's free plan. Measured under a 512 MB cap, the app peaks at about 330 MB with OCR off. With OCR on it reaches the cap, so the blueprint turns OCR off and scanned pages go to manual reading. Render's free plan sleeps after 15 minutes without visitors, so the first visit after that takes about a minute, and the worker catches up on waking (EC-09).
+**Free hosting (Render + Supabase + an uptime monitor).** `render.yaml` sets it up with everything working as it does locally, OCR included. A free Render instance has 512 MB, sleeps after 15 minutes without visitors, and loses its disk on every restart. Each limit has a setting:
+
+| Limit | Setting | What it does |
+|---|---|---|
+| Disk wiped on restart | `FILE_STORE=db`, `FAKE_PORTAL_STATE=db` | Documents, uploads and the sample portal's state (demo calendar, published bids, change notices) live in PostgreSQL. Without the second, every restart would shift every sample date and look like a change notice on every tender |
+| 512 MB | `MEMORY_LIMIT_MB=512` | Heap caps per process. OCR uses the compact `best_int` language models. Measured under a hard 512 MB cap with OCR on: peak about 450 MB |
+| About 15 pooled connections | `DB_POOL_MAX=5`, `PGBOSS_POOL_MAX=2`, `WORKER_SLOTS=2` | The worker runs two jobs at a time and takes a job only when a slot is free, so a small pool never starves |
+| Sleeps after 15 minutes | a free uptime monitor on `/api/health` every 5 minutes | Keeps it awake, so the worker collects all day. `/api/health` also fails when the worker stops checking in, so the monitor emails you |
+| No terminal on the free plan | Sources page, **Demo controls** (admins) | Publish a sample tender, break or fix a portal, issue a change notice: the drills, from the browser |
+
+Supabase is the database because its free plan has no hourly compute limit; an always-on worker would use up Neon's free compute hours by mid-month. One free web service uses about 744 of Render's 750 free hours a month, so do not add a second free service to the same Render workspace. Supabase's free plan has no automatic backups.
 
 Test the image locally against an empty database with `docker build -t tender-finder .`, then `docker run -p 3000:3000 -e DATABASE_URL=... -e DEMO_SIGN_IN=true -e SESSION_SECRET=... tender-finder`.
 

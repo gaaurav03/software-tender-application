@@ -7,11 +7,12 @@ import { env } from '@tf/config';
 import { closeDb, db } from '@tf/db';
 import { AdminController, AuthController } from './admin.controller';
 import { AuthGuard, ErrorFilter, requestId } from './http';
+import { DemoController } from './demo.controller';
 import { TendersController } from './tenders.controller';
 import { SimulatorController, WebhookController } from './whatsapp.controller';
 
 @Module({
-  controllers: [AuthController, TendersController, AdminController, WebhookController, SimulatorController],
+  controllers: [AuthController, TendersController, AdminController, WebhookController, SimulatorController, DemoController],
   providers: [
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_FILTER, useClass: ErrorFilter },
@@ -29,12 +30,16 @@ async function main() {
   app.useBodyParser('json', { limit: '2mb' });
   app.enableShutdownHooks();
   app.getHttpAdapter().get('/health', async (_req, res) => {
-    // For the outside uptime service: the API answers and the database responds.
+    // For the outside uptime service (PRD §12): the API answers, the database responds and the worker has
+    // checked in within 5 minutes. So the team hears when collection stops, not only when the site is down.
+    const reply = res as { status: (n: number) => { json: (b: unknown) => void } };
     try {
-      await db().query('select 1');
-      (res as { json: (b: unknown) => void }).json({ ok: true });
+      const r = await db().query<{ age: number | null }>(`select extract(epoch from now() - (value->>'worker')::timestamptz)::int as age from settings where key = 'heartbeat'`);
+      const age = r.rows[0]?.age ?? null; // null: a fresh install whose worker has not started yet
+      const workerOk = age === null || age < 300;
+      reply.status(workerOk ? 200 : 503).json({ ok: workerOk, database: 'ok', worker: age === null ? 'starting' : workerOk ? 'ok' : 'stale', workerSecondsSinceCheckIn: age });
     } catch {
-      (res as { status: (n: number) => { json: (b: unknown) => void } }).status(503).json({ ok: false });
+      reply.status(503).json({ ok: false, database: 'unreachable' });
     }
   });
   await app.listen(env().API_PORT, '0.0.0.0');

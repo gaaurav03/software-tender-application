@@ -12,6 +12,17 @@ const Env = z.object({
   WEB_URL: z.string().default('http://localhost:3000'),
   SESSION_SECRET: z.string().min(16).default('dev-only-session-secret-change-me'),
   STORAGE_DIR: z.string().default('./var/storage'),
+  /**
+   * Where documents and uploads live. 'db' keeps them in PostgreSQL, for hosts whose disk is wiped on
+   * restart (a free Render instance). Raw portal pages stay on the local disk either way: they are only
+   * debugging copies, and keeping them in the database would fill a free plan's storage in days.
+   */
+  FILE_STORE: z.enum(['local', 'db']).default('local'),
+  /** Connections per process. A hosted pooler (Supabase's free session pooler) allows only about 15 in all. */
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
+  PGBOSS_POOL_MAX: z.coerce.number().int().min(1).max(20).default(5),
+  /** Small-host mode for the worker: run this many jobs at a time (0 = the normal per-queue concurrency). */
+  WORKER_SLOTS: z.coerce.number().int().min(0).max(16).default(0),
   /** Comma-separated host names documents may be downloaded from. */
   APPROVED_DOCUMENT_HOSTS: z.string().default('localhost,127.0.0.1,bidplus.gem.gov.in'),
   GEM_BASE_URL: z.string().default('http://localhost:4100'),

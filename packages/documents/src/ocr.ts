@@ -12,16 +12,21 @@ export interface OcrPage { page: number; text: string; confidence: number; }
 
 let langDir: string | null = null;
 
-/** One folder with eng and hin data side by side, which is how Tesseract expects to find them. */
+/**
+ * One folder with eng and hin data side by side, which is how Tesseract expects to find them. The
+ * best_int models are the ones made for the LSTM-only engine used here: the package's default English
+ * model also carries legacy-engine data this engine never reads (23 MB in memory against about 3 MB),
+ * which alone decides whether OCR fits on a 512 MB host.
+ */
 function languageFolder(): string {
   if (langDir) return langDir;
-  const dir = join(process.cwd(), 'var', 'tessdata');
+  const dir = join(process.cwd(), 'var', 'tessdata', 'best_int');
   mkdirSync(dir, { recursive: true });
   for (const lang of ['eng', 'hin']) {
     const target = join(dir, `${lang}.traineddata.gz`);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const pkg = require(`@tesseract.js-data/${lang}`) as { langPath: string };
-    if (!existsSync(target)) copyFileSync(join(pkg.langPath, `${lang}.traineddata.gz`), target);
+    if (!existsSync(target)) copyFileSync(join(pkg.langPath, '..', '4.0.0_best_int', `${lang}.traineddata.gz`), target);
   }
   langDir = dir;
   return dir;

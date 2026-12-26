@@ -3,8 +3,8 @@
 // the dashboard and the worker. Only the dashboard is public (on $PORT); it proxies /api to the API.
 //
 // Order matters:
-//   1. sample portal server, because the first seed imports from it
-//   2. database migrations
+//   1. database migrations
+//   2. sample portal server, because the first seed imports from it
 //   3. API and dashboard, so the host's health check passes while the seed runs
 //   4. seed, only when the database is empty (a redeploy keeps the data)
 //   5. worker, after the seed, so the two never import the same listings at once
@@ -16,8 +16,14 @@ const PORT = process.env.PORT ?? '3000';
 const children = [];
 let stopping = false;
 
+// A small host (free Render: 512 MB for everything) needs each process to give memory back early, so an
+// OCR job never meets four processes still holding garbage. MEMORY_LIMIT_MB=512 turns the caps on.
+const SMALL_HOST = Number(process.env.MEMORY_LIMIT_MB ?? 0) > 0 && Number(process.env.MEMORY_LIMIT_MB) <= 1024;
+const HEAP_MB = { portal: 96, api: 128, web: 128, worker: 160, seed: 192 };
+const heapFlag = (name) => (SMALL_HOST && HEAP_MB[name] ? [`--max-old-space-size=${HEAP_MB[name]}`] : []);
+
 function start(name, args, opts = {}) {
-  const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env: process.env, ...opts });
+  const child = spawn(process.execPath, [...heapFlag(name), ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env, ...opts });
   const tag = (line) => line && console.log(`[${name}] ${line}`);
   child.stdout.on('data', (d) => String(d).split('\n').forEach(tag));
   child.stderr.on('data', (d) => String(d).split('\n').forEach(tag));
@@ -49,7 +55,7 @@ async function waitFor(url, label, tries = 60) {
   throw new Error(`${label} did not start at ${url}`);
 }
 
-const run = (script, args = []) => execFileSync(process.execPath, [script, ...args], { stdio: 'inherit', env: process.env });
+const run = (script, args = [], name) => execFileSync(process.execPath, [...heapFlag(name), script, ...args], { stdio: 'inherit', env: process.env });
 
 async function databaseIsEmpty() {
   const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -63,11 +69,12 @@ async function databaseIsEmpty() {
 }
 
 try {
-  start('portal', ['apps/fake-gem/dist/main.js']);
-  await waitFor(`http://localhost:${process.env.FAKE_GEM_PORT ?? 4100}/`, 'Sample portal server');
-
+  // Migrations first: the sample portal keeps its state in the database on hosts without a lasting disk.
   console.log('[start] Running migrations');
   run('packages/db/dist/migrate.js');
+
+  start('portal', ['apps/fake-gem/dist/main.js']);
+  await waitFor(`http://localhost:${process.env.FAKE_GEM_PORT ?? 4100}/`, 'Sample portal server');
 
   start('api', ['apps/api/dist/main.js']);
   start('web', ['../../node_modules/next/dist/bin/next', 'start', '-p', PORT, '-H', '0.0.0.0'], { cwd: 'apps/web' });
@@ -75,7 +82,7 @@ try {
 
   if (await databaseIsEmpty()) {
     console.log('[start] Empty database: importing the demo data (about a minute)');
-    run('packages/core/dist/seed.js');
+    run('packages/core/dist/seed.js', [], 'seed');
   } else {
     console.log('[start] Database already has data: keeping it');
   }
