@@ -1,0 +1,39 @@
+# Run the whole demo on one server (for example a free Oracle Cloud VM):
+#   SESSION_SECRET=<32+ random characters> WEB_URL=http://<server-ip> docker compose -f docker-compose.server.yml up -d --build
+# The dashboard is served on port 80. Data and documents live in Docker volumes and survive restarts.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: tender
+      POSTGRES_PASSWORD: tender
+      POSTGRES_DB: tender_finder
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tender -d tender_finder"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://tender:tender@postgres:5432/tender_finder
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET to 32+ random characters}
+      WEB_URL: ${WEB_URL:-http://localhost}
+      DEMO_SIGN_IN: "true"   # person-picker sign-in; company SSO is not set up
+      PORT: "3000"
+    ports:
+      - "${HTTP_PORT:-80}:3000"
+    volumes:
+      - appdata:/app/var    # downloaded documents and raw pages
+
+volumes:
+  pgdata:
+  appdata:
