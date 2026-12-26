@@ -1,6 +1,8 @@
 # Tender Desk: software tender finder
 
-An internal tool that watches government tender portals (GeM, plus the Phase 2 Maharashtra NIC feed and Gujarat nProcure) for software engineering tenders. It reads each tender's documents and backs every fact with the page and sentence it came from. It scores the fit with plain arithmetic in code, alerts the team on WhatsApp, and tracks each tender until a person decides.
+**Live demo: [tender-finder-xrgj.onrender.com](https://tender-finder-xrgj.onrender.com)**  ·  Source: [github.com/gaaurav03/software-tender-application](https://github.com/gaaurav03/software-tender-application)
+
+An internal tool for a software company that bids on government work. It watches Indian government tender portals (GeM, plus Maharashtra's NIC feed and Gujarat's nProcure) and picks out software engineering tenders. It reads each tender's documents and backs every fact with the page and sentence it came from, and scores the fit out of 100 with plain arithmetic in code. The team gets a WhatsApp alert with **Interested / Skip / Not relevant** buttons, and the tool tracks each tender until a person decides. It never submits a bid.
 
 Built from the *Software Tender Finder PRD* (24 Dec 2026). Section numbers like §7 refer to that document.
 
@@ -13,6 +15,37 @@ Built from the *Software Tender Finder PRD* (24 Dec 2026). Section numbers like 
 More screens: [tenders list](docs/screenshots/tenders.png), [review queue](docs/screenshots/review.png), [sources](docs/screenshots/sources.png), [reports](docs/screenshots/reports.png), [home on a phone](docs/screenshots/mobile-home.png).
 
 ---
+
+## Try the live demo
+
+Open **[tender-finder-xrgj.onrender.com](https://tender-finder-xrgj.onrender.com)** and pick a person to sign in as. Choose **Asha Rao (Admin)** to see everything. The site runs on free hosting: if nobody has used it for a while, the first page can take up to a minute to load. Everyone shares one demo, so you may see other visitors' changes.
+
+The portals are stand-ins (see [What is real and what is simulated](#what-is-real-and-what-is-simulated)). The system treats them exactly like real portals, and **Sources → Demo controls** lets you change what they return:
+
+| To see | Do this | What happens |
+|---|---|---|
+| A new tender found and alerted | Sources → **Publish next GeM bid** | Within about a minute it shows on Home, with its documents read and a score, and an alert arrives on the **WhatsApp** screen |
+| A decision from WhatsApp | WhatsApp → open a reviewer → tap **Interested** or **Skip** | The tender's status changes on the dashboard. A second reviewer tapping later is told who already decided |
+| A broken portal raising the alarm | Sources → pick a portal and **Captcha page** → **Make … return this**, then **Run now** on that source | The source pauses with a red banner on Home, and the admin is alerted. Set it back to **Normal**, then **Resume** it with a reason |
+| Zero rows treated as a failure | Same, with **Empty page (zero rows)** | The run fails and no tender is closed, because an empty page is never treated as a quiet day |
+| A changed closing date | Sources → **Issue change notice** with a bid number | The next check saves a new version, replaces the reminders and tells the people following it |
+| Email when WhatsApp is down | WhatsApp → **Simulate outage** | Alerts fail, and after the fallback time (10 minutes, set in Settings) the same alert goes by email. No duplicates arrive when WhatsApp returns |
+| Evidence for every fact | Open **GEM/2026/B/7704518** | Score 78, built from its parts. Each eligibility check links to the quote on the page it came from |
+| Scoring you can change | Settings → **Scoring and terms** → **Preview on last 200 tenders** | Shows what moves up, down or out before you save a new rules version |
+
+---
+
+## What it does
+
+| Area | Built |
+|---|---|
+| **Collect** | Checks GeM, Maharashtra and Gujarat on a schedule, one request at a time with pauses, and an honest User-Agent. A captcha or login page pauses the source and alerts the admin. Zero rows, a sudden drop in the portal's total or too many bad rows fail the run instead of looking like a quiet day. A nightly check catches tenders that disappear |
+| **Classify** | Rules decide whether a tender is software work and what kind. Unclear ones (such as "Custom Bid for Services") wait in a **review queue** with keyboard shortcuts |
+| **Read documents** | PDF text page by page, OCR for scanned or rotated pages (English and Hindi), Word, Excel and ZIP, each file opened in a separate sandboxed process. Every extracted fact keeps its page number and the exact quote; a value not in the document stays "Not stated" |
+| **Score and check eligibility** | A score out of 100 from the PRD's points table, worked out in code and never by AI. Turnover, experience, deposit and similar conditions are each shown as Pass, Fail or Needs checking against the company profile |
+| **Alert** | WhatsApp alerts with Interested, Skip and Not relevant buttons, going through a signed webhook. Email when WhatsApp is down, a daily digest, closing-date reminders (1 day and 4 hours), change-notice alerts, and a catch-up summary after downtime. Each message has a unique send key, so nobody gets the same one twice |
+| **Team workflow** | Separate portal status and team status, with a state machine that explains disabled buttons. Assigning, comments, following, a pre-bid checklist, correcting facts, joining and splitting duplicates, and roles (Admin, Reviewer, Member). An audit log that cannot be edited |
+| **Measure** | Reports on the PRD's targets (discovery delay, precision, closing-date accuracy, silent failures), a weekly blind recall sample and a feedback review. A health endpoint for an uptime monitor, and backups with a restore drill |
 
 ## Run it
 
@@ -45,6 +78,8 @@ Every value has a local default. Copy `.env.example` to `.env` only to change so
 To put the demo back to its starting state, for example after running the drills: `npm run demo:reset` (with `npm run dev` running). It resets the fake portal, then the database, then runs the seed again. The worker keeps running through it.
 
 ### Hosted demo
+
+The live demo above runs this way, on Render's free plan with a free Supabase database.
 
 The `Dockerfile` builds one image that runs the sample portal server, the API, the worker and the dashboard together (`scripts/start-production.mjs`). Only the dashboard is public, on `$PORT`; it forwards `/api` to the API inside the container. PostgreSQL is a separate managed database.
 
@@ -218,7 +253,7 @@ Failure drills (`npm run drill -- …`) run against the live database and fake p
 - **Live portals.** The connectors read the fake portals. Pointing them at the real sites waits on the Phase 0 terms and robots.txt review, and their page parsing will need adjusting to the real pages.
 - **Real WhatsApp delivery** waits on Meta business verification and approved templates. The Cloud API adapter is written but switched off.
 - **Real single sign-on** (Google or Microsoft with two-step verification) needs the company's identity provider. The demo uses a person picker.
-- **Virus scanning** of uploaded files, and **expiring file links** served from S3-compatible storage. Files are kept in local storage under `var/`.
+- **Virus scanning** of uploaded files, and **expiring file links** served from S3-compatible storage. Files are kept under `var/` locally, or in PostgreSQL on the hosted demo (`FILE_STORE=db`).
 - **The Unknown branch of EC-08** (a tender's own page also fails to load) has no drill, because the fake portal always answers.
 - **Phase 3 portals** (Karnataka, other state systems, railways and public companies) and the alert mailbox and licensed data feed from §4.
 - **The 14-day trial and the labelled sets** (300 tenders, 100 PDFs) need real data and people. The tooling for them exists: feedback, the weekly recall sample and the targets report.
